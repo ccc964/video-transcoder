@@ -91,12 +91,17 @@ def main():
            "--icon", str(ICON),
            "--workpath", str(work),
            "--specpath", str(ROOT / "build"),
-           "--collect-all", "tkinterdnd2",
-           "--hidden-import", "PIL._tkinter_finder",
-           # 抖音直播源解析模块（纯标准库，显式声明避免被漏掉）
+           # 前端资源（HTML/CSS/JS）和转写 worker 脚本要随包带出去
+           "--add-data", f"{ROOT / 'web'};web",
+           "--add-data", f"{ROOT / 'tools'};tools",
            "--hidden-import", "douyin",
-           # 守播模块（cli.py 里是延迟导入，显式声明更稳）
            "--hidden-import", "watcher",
+           "--hidden-import", "transcriber",
+           "--hidden-import", "server",
+           # pywebview 的 Windows 后端是动态加载的，静态分析看不到
+           "--hidden-import", "webview",
+           "--hidden-import", "webview.platforms.edgechromium",
+           "--hidden-import", "clr_loader",
            str(ROOT / "main.py")]
     print(" ".join(cmd))
     try:

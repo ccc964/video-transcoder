@@ -562,7 +562,12 @@ def prepare_record_source(url, quality=None, wait=False, interval=30, timeout=0,
 # ---------- 直播录制 ----------
 
 def build_record_command(url, dst_ts, limit_sec=0, reconnect=True):
-    """录制直播源到临时 ts（流式容器，中途停止也不会坏）。"""
+    """录制直播源到临时 ts（流式容器，中途停止也不会坏）。
+
+    注意：**不要试图在这条命令里再挂一路音频分段输出**。实测 ffmpeg 的
+    segment muxer 在多输出场景下会把同一段音频反复切（20 秒能切出 60 多个
+    wav），所以实时转写走独立第二路（见 transcriber.py）。
+    """
     args = ["-hide_banner", "-nostats", "-loglevel", "warning",
             "-progress", "pipe:1", "-user_agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"]
@@ -573,6 +578,26 @@ def build_record_command(url, dst_ts, limit_sec=0, reconnect=True):
     if limit_sec and limit_sec > 0:
         args += ["-t", str(int(limit_sec))]
     args += [str(dst_ts)]
+    return args
+
+
+def build_audio_command(url, audio_dir, limit_sec=0, seg_sec=20, reconnect=True):
+    """独立一路：只抽音频，按 seg_sec 切段，供实时转写消费。
+
+    单独跑时分段是准的（实测 24 秒 → 4 段 × 6 秒，内容不重复）。
+    """
+    Path(audio_dir).mkdir(parents=True, exist_ok=True)
+    args = ["-hide_banner", "-nostats", "-loglevel", "error",
+            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"]
+    if reconnect and url.lower().startswith(("http://", "https://")):
+        args += ["-reconnect", "1", "-reconnect_streamed", "1",
+                 "-reconnect_delay_max", "10"]
+    args += ["-i", str(url), "-vn", "-ac", "1", "-ar", "16000",
+             "-c:a", "pcm_s16le"]
+    if limit_sec and limit_sec > 0:
+        args += ["-t", str(int(limit_sec))]
+    args += ["-f", "segment", "-segment_time", str(int(seg_sec)),
+             str(Path(audio_dir) / "seg_%05d.wav")]
     return args
 
 

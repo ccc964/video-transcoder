@@ -1,0 +1,453 @@
+# -*- coding: utf-8 -*-
+"""Web 界面后端：pywebview 窗口 + 暴露给前端 JS 的 API。
+
+设计取舍：
+- 前端每秒拉一次 ``state()`` 全量快照，比一堆细粒度事件简单可靠，
+  多主播、日志、文件都在这一次调用里返回。
+- 每个主播一个独立的 watcher.Watcher 实例，互不影响。
+- 界面线程只做轻活，解析/录制全在后台线程，避免卡 UI。
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections import deque
+from pathlib import Path
+
+import core
+import douyin
+import transcriber
+import watcher
+
+WEB_DIR = Path(__file__).parent / "web"
+CFG_KEY = "web_channels"
+
+# 转写的初始提示词：压住专有名词的同音错字（正茶司→郑察司、普洱→普尔 这类）
+HOTWORDS = ("正茶司, 普洱茶, 古树, 生茶, 熟茶, 易武, 弯弓, 冰岛, 老班章, 昔归, "
+            "景迈, 曼松, 薄荷塘, 汤感, 回甘, 生津, 条索, 杀青, 揉捻, 饼茶, 龙珠, "
+            "口粮茶, 直播间, 拍下, 发货, 顺丰, 包邮, 秒杀, 库存, 掌柜")
+
+# 单个主播的运行时状态
+ST_IDLE = "idle"          # 没开始
+ST_WATCH = "watching"     # 守播中，等开播
+ST_LIVE = "live"          # 刚检测到开播
+ST_REC = "recording"      # 录制中
+ST_STOPPING = "stopping"  # 已点停止，正在收尾封装
+ST_ERROR = "error"
+ST_OFF = "off"            # 已完全停止
+
+
+def _now():
+    return time.strftime("%H:%M:%S")
+
+
+class Channel:
+    def __init__(self, cid, name, inp):
+        self.id = cid
+        self.name = name
+        self.input = inp
+        self.state = ST_IDLE
+        self.note = ""
+        self.title = ""
+        self.quality = ""
+        self.elapsed = 0.0
+        self.sessions = 0
+        self.watcher = None
+        self.last_file = ""
+        self.rec_start = 0.0
+        self.error = ""
+
+    def snapshot(self, outdir):
+        st = self.state
+        elapsed = ""
+        if self.state in (ST_REC, ST_STOPPING) and self.rec_start:
+            s = int(time.time() - self.rec_start)
+            elapsed = f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+        files = _scan_channel(outdir, self.name)
+        today = time.strftime("%Y-%m-%d")
+        today_files = [f for f in files if today in f["name"]]
+        return {
+            "id": self.id,
+            "name": self.name,
+            "input": self.input,
+            "state": st,
+            "note": self.note,
+            "title": self.title,
+            "quality": self.quality,
+            "elapsed": elapsed,
+            "sessions": self.sessions,
+            "file": self.last_file,
+            "error": self.error,
+            "today_count": len(today_files),
+            "today_size": sum(f["size"] for f in today_files),
+            "total_size": sum(f["size"] for f in files),
+        }
+
+
+def _scan_channel(outdir, name):
+    """扫某个主播的目录里的录制文件。"""
+    d = Path(outdir) / core.safe_name(name)
+    if not d.is_dir():
+        return []
+    out = []
+    try:
+        for p in sorted(d.glob("*.mp4"), key=lambda x: x.stat().st_mtime, reverse=True):
+            try:
+                stt = p.stat()
+            except Exception:
+                continue
+            out.append({"name": p.name, "path": str(p), "size": stt.st_size,
+                        "mtime": stt.st_mtime})
+    except Exception:
+        pass
+    return out
+
+
+class Log:
+    def __init__(self, cap=400):
+        self.lock = threading.Lock()
+        self.rows = deque(maxlen=cap)
+        self.seq = 0
+
+    def add(self, text, level="info", who=""):
+        with self.lock:
+            self.seq += 1
+            self.rows.append({"id": self.seq, "t": _now(), "level": level,
+                              "text": str(text), "who": who})
+
+    def dump(self, limit=200):
+        with self.lock:
+            return list(self.rows)[-limit:]
+
+
+class Api:
+    def __init__(self):
+        self.log = Log()
+        self.cfg = core.load_config(core.app_dir())
+        self.outdir = self.cfg.get("outdir") or str(core.app_dir() / "录制")
+        self.quality = self.cfg.get("rec_quality") or core.AUTO_QUALITY
+        self.interval = int(self.cfg.get("watch_interval") or 30)
+        self.transcribe_on = bool(self.cfg.get("transcribe"))
+        self._tr = None
+        self._tr_state = "off"       # off / loading / ready / failed
+        self._tr_error = ""
+        self.channels = {}
+        self._lock = threading.Lock()
+        self._win = None
+        self._load_channels()
+        self.log.add("录播台已启动", "ok")
+
+    # ---------------- 配置 ----------------
+
+    def _load_channels(self):
+        rows = self.cfg.get(CFG_KEY) or []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            cid = r.get("id") or uuid.uuid4().hex[:8]
+            ch = Channel(cid, r.get("name") or "未命名", r.get("input") or "")
+            self.channels[cid] = ch
+
+    def _save(self):
+        core.save_config(core.app_dir(), {
+            "outdir": self.outdir,
+            "rec_quality": self.quality,
+            "watch_interval": self.interval,
+            "transcribe": self.transcribe_on,
+            "whisper_python": self.cfg.get("whisper_python") or "",
+            "whisper_model": self.cfg.get("whisper_model") or "",
+            CFG_KEY: [{"id": c.id, "name": c.name, "input": c.input}
+                      for c in self.channels.values()],
+        })
+
+    # ---------------- 转写引擎 ----------------
+
+    def _load_transcriber(self):
+        """后台加载模型（十几秒），不阻塞界面。"""
+        py = transcriber.find_whisper_python(self.cfg.get("whisper_python"))
+        if not py:
+            self._tr_state = "failed"
+            self._tr_error = "找不到带 faster-whisper 的 Python 环境"
+            self.log.add(self._tr_error, "err")
+            return
+        md = transcriber.find_whisper_model(self.cfg.get("whisper_model"))
+        tr = transcriber.Transcriber(py, model=md, hotwords=HOTWORDS,
+                                     on_log=lambda t: self.log.add(t, "muted"))
+        self._tr = tr
+        if tr.start(timeout=180):
+            self._tr_state = "ready"
+            self.log.add(f"转写引擎就绪（{Path(md).name} / {tr.device}）", "ok")
+        else:
+            self._tr_state = "failed"
+            self._tr_error = tr.error or "转写引擎启动失败"
+            self.log.add(self._tr_error, "err")
+
+    def _ensure_transcriber(self):
+        """开了转写但还没就绪时，起后台线程加载。"""
+        if not self.transcribe_on:
+            return
+        if self._tr_state in ("loading", "ready"):
+            return
+        self._tr_state = "loading"
+        self.log.add("正在加载转写模型…", "info")
+        threading.Thread(target=self._load_transcriber,
+                         name="vt-tr-load", daemon=True).start()
+
+    # ---------------- 环境 ----------------
+
+    def env(self):
+        ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
+        ver = ""
+        if ff:
+            try:
+                ver = core.ffmpeg_version(ff) or ""
+            except Exception:
+                ver = ""
+        short = ""
+        if ff and ver:
+            short = (ver or "").split("(")[0].replace("ffmpeg version", "").strip()
+            # "7.1.1-essentials_build-www.gyan.dev" 太长，侧栏放不下
+            short = short.split("-")[0].strip()
+        return {
+            "ok": bool(ff),
+            "ffmpeg": str(ff or ""),
+            "version": short,
+            "outdir": self.outdir,
+            "interval": self.interval,
+            "quality": self.quality,
+            "qualities": list(core.RECORD_QUALITIES),
+            "transcribe": self.transcribe_on,
+            "tr_state": self._tr_state,
+            "tr_error": self._tr_error,
+            "app_dir": str(core.app_dir()),
+        }
+
+    def disk(self):
+        try:
+            p = Path(self.outdir)
+            p.mkdir(parents=True, exist_ok=True)
+            usage = shutil.disk_usage(str(p))
+            return {"total": usage.total, "free": usage.free, "used": usage.used}
+        except Exception:
+            return {"total": 0, "free": 0, "used": 0}
+
+    # ---------------- 主播管理 ----------------
+
+    def add_channel(self, text):
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "请填主播链接或抖音号"}
+        try:
+            room = core.probe_live_room(text, on_log=lambda t: self.log.add(t, "muted"))
+        except Exception as exc:
+            return {"ok": False, "error": f"解析失败：{exc}"}
+        if not room:
+            return {"ok": False, "error": "这不是抖音直播地址，请填直播间链接或抖音号"}
+        name = (room.get("nickname") or "").strip() or "未命名"
+        for c in self.channels.values():
+            if c.name == name:
+                return {"ok": False, "error": f"「{name}」已经在列表里了"}
+        cid = uuid.uuid4().hex[:8]
+        ch = Channel(cid, name, text)
+        ch.title = room.get("title") or ""
+        self.channels[cid] = ch
+        self._save()
+        self.log.add(f"已添加主播：{name}", "ok")
+        return {"ok": True, "id": cid, "name": name}
+
+    def remove_channel(self, cid):
+        ch = self.channels.get(cid)
+        if not ch:
+            return {"ok": False}
+        if ch.watcher and ch.watcher.is_alive():
+            ch.watcher.stop()
+        with self._lock:
+            self.channels.pop(cid, None)
+        self._save()
+        self.log.add(f"已移除主播：{ch.name}", "warn")
+        return {"ok": True}
+
+    def start(self, cid):
+        ch = self.channels.get(cid)
+        if not ch:
+            return {"ok": False, "error": "主播不存在"}
+        if ch.watcher and ch.watcher.is_alive():
+            return {"ok": False, "error": "已经在守播了"}
+        ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
+        if not ff:
+            return {"ok": False, "error": "未找到 ffmpeg"}
+
+        q = None if self.quality == core.AUTO_QUALITY else self.quality
+        self._ensure_transcriber()
+        w = watcher.Watcher(
+            ch.input, self.outdir, ff, core.find_ffprobe(ff),
+            quality=q, interval=self.interval,
+            transcriber=(lambda: self._tr
+                         if (self.transcribe_on and self._tr_state == "ready" and self._tr)
+                         else None),
+            on_state=lambda st, tx, c=ch: self._on_state(c, st, tx),
+            on_log=lambda t, c=ch: self.log.add(t, "info", c.name),
+            on_file=lambda p, mb, c=ch: self._on_file(c, p, mb))
+        ch.watcher = w
+        ch.state = ST_WATCH
+        ch.error = ""
+        ch.sessions = 0
+        if not w.start():
+            return {"ok": False, "error": "启动失败"}
+        self.log.add(f"开始守播：{ch.name}", "ok")
+        return {"ok": True}
+
+    def stop(self, cid):
+        ch = self.channels.get(cid)
+        if not ch:
+            return {"ok": False}
+        if ch.watcher:
+            ch.watcher.stop()
+        # 不能直接标 off：watcher 还要把本场收尾封装完。真正的 off 由
+        # watcher 的 stopped 回调来设，否则界面显示「已停止」但后台还在写文件。
+        ch.state = ST_STOPPING
+        ch.note = "正在收尾封装…"
+        self.log.add(f"停止守播：{ch.name}（等本场收尾）", "warn")
+        self._save()
+        return {"ok": True}
+
+    def _on_state(self, ch, st, text):
+        """watcher 的状态回调（在录制线程里，只改内存）。"""
+        ch.note = text or ""
+        if st == "watching":
+            ch.state = ST_WATCH
+            ch.rec_start = 0
+        elif st == "live":
+            ch.state = ST_LIVE
+        elif st == "recording":
+            ch.state = ST_REC
+            if not ch.rec_start:
+                ch.rec_start = time.time()
+        elif st == "error":
+            ch.state = ST_ERROR
+            ch.error = text or ""
+        elif st == "stopped":
+            ch.state = ST_OFF
+            ch.rec_start = 0
+
+    def _on_file(self, ch, path, mb):
+        ch.last_file = str(path)
+        ch.sessions += 1
+        self.log.add(f"本场完成：{Path(path).name}（{mb:.1f} MB）", "ok", ch.name)
+
+    # ---------------- 全量快照 ----------------
+
+    def state(self):
+        chans = [c.snapshot(self.outdir) for c in self.channels.values()]
+        # 录制中的排前面
+        order = {ST_REC: 0, ST_LIVE: 1, ST_STOPPING: 2, ST_WATCH: 3,
+                 ST_ERROR: 4, ST_IDLE: 5, ST_OFF: 6}
+        chans.sort(key=lambda x: (order.get(x["state"], 9), -x["today_size"]))
+        files = []
+        for c in chans:
+            for f in _scan_channel(self.outdir, c["name"])[:8]:
+                f["channel"] = c["name"]
+                f["id"] = c["id"]
+                files.append(f)
+        files.sort(key=lambda x: x["mtime"], reverse=True)
+        return {
+            "channels": chans,
+            "files": files[:24],
+            "logs": self.log.dump(),
+            "disk": self.disk(),
+            "tr_state": self._tr_state,
+            "transcript": ([{"t": s, "text": t} for s, t in self._tr.recent(14)]
+                           if self._tr else []),
+        }
+
+    # ---------------- 文件操作 ----------------
+
+    def reveal(self, path):
+        try:
+            p = Path(path)
+            if p.is_file():
+                subprocess.Popen(["explorer", "/select,", str(p)])
+            elif p.is_dir():
+                os.startfile(str(p))
+            else:
+                Path(self.outdir).mkdir(parents=True, exist_ok=True)
+                os.startfile(self.outdir)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_outdir(self):
+        try:
+            Path(self.outdir).mkdir(parents=True, exist_ok=True)
+            os.startfile(self.outdir)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def set_outdir(self, path):
+        p = (path or "").strip()
+        if not p:
+            return {"ok": False, "error": "空路径"}
+        self.outdir = str(Path(p))
+        self._save()
+        self.log.add(f"保存目录改为 {self.outdir}")
+        return {"ok": True}
+
+    def pick_outdir(self):
+        """用系统对话框选目录（pywebview 自带）。"""
+        import webview
+        try:
+            if not self._win:
+                return {"ok": False}
+            res = self._win.create_file_dialog(webview.FOLDER_DIALOG)
+            if res:
+                self.outdir = str(res[0])
+                self._save()
+                self.log.add(f"保存目录改为 {self.outdir}")
+                return {"ok": True, "path": self.outdir}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": False}
+
+    # ---------------- 设置 ----------------
+
+    def set_option(self, key, value):
+        if key == "interval":
+            self.interval = max(10, min(600, int(value)))
+        elif key == "transcribe":
+            self.transcribe_on = bool(value)
+            if self.transcribe_on:
+                self._ensure_transcriber()
+            elif self._tr:
+                self._tr.stop()
+                self._tr = None
+                self._tr_state = "off"
+                self.log.add("已关闭实时转写", "warn")
+        elif key == "quality":
+            self.quality = str(value)
+        else:
+            return {"ok": False}
+        self._save()
+        return {"ok": True}
+
+
+def run():
+    import webview
+
+    api = Api()
+    url = (WEB_DIR / "index.html").as_uri()
+    win = webview.create_window(
+        "正茶司 · 直播录制台", url=url,
+        js_api=api, width=1240, height=840, min_size=(980, 640),
+        background_color="#f5f5f7")
+    api._win = win
+    webview.start(debug=False)
+    # 窗口关闭后，停掉所有守播线程
+    for c in api.channels.values():
+        if c.watcher:
+            c.watcher.stop()
+    return 0

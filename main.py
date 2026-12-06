@@ -73,66 +73,42 @@ def smoke(report_path):
     check("config-roundtrip", _history_cfg)
 
     def _ui_kit():
-        """圆角控件要能顶替 ttk.Button —— 调用处大量使用 state()/config()/cget()。"""
-        import ui
-        import tkinter as tk
-        r = tk.Tk()
-        r.withdraw()
-        try:
-            b = ui.RoundButton(r, text="测试", kind="accent")
-            assert b.cget("text") == "测试"
-            assert b.state() == ()
-            b.state(["disabled"])
-            assert "disabled" in b.state()
-            b.state(["!disabled"])
-            assert "disabled" not in b.state()
-            b.config(state="disabled")
-            assert "disabled" in b.state()
-            b.config(state="normal", text="改了")
-            assert b.cget("text") == "改了" and b.state() == ()
-            # TabBar 要能顶替 ttk.Notebook 的 select()/tabs()
-            bar = ui.TabBar(r)
-            pages = []
-            for t in ("一", "二"):
-                f = tk.Frame(bar.body)
-                pages.append(f)
-                bar.add(f, text=t)
-            bar.select(1)
-            assert bar.select() == 1 and len(bar.tabs()) == 2
-            assert r.nametowidget(bar.tabs()[1]) is pages[1]
-            return "RoundButton / TabBar 接口兼容"
-        finally:
-            r.destroy()
-    check("ui-kit-api", _ui_kit)
+        """前端资源必须齐全（打包后靠 PyInstaller 的 datas 带进去）。"""
+        from pathlib import Path as _P
+        web = _P(__file__).parent / "web"
+        need = ("index.html", "style.css", "app.js")
+        missing = [n for n in need if not (web / n).is_file()]
+        assert not missing, f"缺少前端文件：{missing}"
+        size = sum((web / n).stat().st_size for n in need)
+        return f"前端资源齐全（{size // 1024} KB）"
+    check("web-assets", _ui_kit)
+
+    def _server_api():
+        """后端 API 要能实例化，且快照结构完整（前端就靠它）。"""
+        import server
+        a = server.Api()
+        snap = a.state()
+        assert set(("channels", "files", "logs", "disk")) <= set(snap)
+        env = a.env()
+        assert "qualities" in env and "outdir" in env
+        return f"API 就绪，{len(snap['channels'])} 个主播"
+    check("server-api", _server_api)
 
     def _ffmpeg():
         p = core.find_ffmpeg()
         if not p:
-            return "未找到（GUI 仍可用，可手动指定）"
+            return "未找到（界面仍可打开，可手动指定）"
         return str(p)
     check("ffmpeg-detect", _ffmpeg)
 
-    def _tk():
-        import tkinter
-        root = tkinter.Tk()
-        root.withdraw()
-        root.destroy()
-        return tkinter.TkVersion
-
-    check("tkinter", _tk)
-
-    def _gui():
-        import app
-        import tkinter
-        root = tkinter.Tk()
-        root.withdraw()
-        a = app.App(root)
-        root.update_idletasks()
-        n = len(a.files)
-        root.destroy()
-        return f"App 实例化成功，当前文件数 {n}"
-
-    check("gui-instantiate", _gui)
+    def _webview():
+        import webview
+        try:
+            from importlib.metadata import version as _v
+            return f"pywebview {_v('pywebview')}"
+        except Exception:
+            return "pywebview 已就绪"
+    check("pywebview", _webview)
 
     try:
         with open(report_path, "w", encoding="utf-8") as f:
@@ -151,9 +127,8 @@ def main():
     if argv and argv[0] == "--cli":
         import cli
         return cli.run(argv[1:])
-    import app
-    app.run()
-    return 0
+    import server
+    return server.run()
 
 
 if __name__ == "__main__":

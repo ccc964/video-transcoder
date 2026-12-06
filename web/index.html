@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>正茶司 · 直播录制台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ==================== 侧栏 ==================== -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">茶</div>
+      <div class="brand-text">
+        <div class="brand-name">正茶司</div>
+        <div class="brand-sub">直播录制台</div>
+      </div>
+    </div>
+
+    <div class="side-label">我的主播</div>
+    <div class="channels" id="channels"></div>
+
+    <button class="add-channel" id="btnAdd">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M7 1.5v11M1.5 7h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      添加主播
+    </button>
+
+    <div class="side-foot" id="sidefoot"></div>
+  </aside>
+
+  <!-- ==================== 主区 ==================== -->
+  <main class="main">
+    <header class="topbar" id="topbar"></header>
+    <div class="scroll" id="scroll"></div>
+    <footer class="logbar">
+      <button class="log-toggle" id="logToggle">
+        <svg width="10" height="10" viewBox="0 0 10 10" id="logCaret">
+          <path d="M2 3.5 5 6.5 8 3.5" stroke="currentColor" stroke-width="1.5"
+                fill="none" stroke-linecap="round"/>
+        </svg>
+        执行日志
+      </button>
+      <span class="log-last" id="logLast">就绪</span>
+    </footer>
+    <div class="log-panel" id="logPanel"></div>
+  </main>
+
+</div>
+
+<!-- ==================== 添加主播弹窗 ==================== -->
+<div class="modal-mask" id="mask">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="modalTitle">添加主播</h3>
+      <p id="modalHint">粘贴抖音直播间链接、分享短链，或直接填抖音号（如 Gxq_0325）</p>
+    </div>
+    <input class="modal-input" id="modalInput" placeholder="https://live.douyin.com/…  或  Gxq_0325">
+    <div class="modal-err" id="modalErr"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="modalCancel">取消</button>
+      <button class="btn btn-primary" id="modalOk">添加</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 设置弹窗 ==================== -->
+<div class="modal-mask" id="setMask">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>设置</h3>
+      <p>改完立即生效，下次录制按新设置走</p>
+    </div>
+
+    <div class="set-row">
+      <label>保存文件夹</label>
+      <div class="set-line">
+        <input class="modal-input" id="setOutdir" readonly placeholder="选择文件夹…">
+        <button class="btn btn-ghost" id="setPick">选择…</button>
+      </div>
+      <div class="set-hint">录制文件会按「主播名/主播名-日期.mp4」自动归档</div>
+    </div>
+
+    <div class="set-row">
+      <label>检测间隔</label>
+      <div class="set-line">
+        <input class="modal-input" id="setInterval" type="number" min="10" max="600" step="5">
+        <span class="set-unit">秒</span>
+      </div>
+      <div class="set-hint">越小越不容易漏掉开播开头，太大则可能晚几十秒才开始录</div>
+    </div>
+
+    <div class="set-row">
+      <label>实时转写</label>
+      <label class="set-switch">
+        <input type="checkbox" id="setTr">
+        <span>边录边转成文字（用本机 Whisper，占显存）</span>
+      </label>
+      <div class="set-hint">转写稿会和视频同目录、同文件名（.txt）</div>
+    </div>
+
+    <div class="modal-actions">
+      <button class="btn btn-primary" id="setClose">完成</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -14,6 +14,7 @@
 为什么巡检连续 2 次才认下播：单次抖动就停会把一场直播切成一堆碎文件。
 """
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -65,6 +66,7 @@ class Watcher:
 
     def __init__(self, target, outdir, ffmpeg, ffprobe=None,
                  quality=None, interval=30, limit_min=0, keep_ts=False,
+                 transcriber=None,
                  on_state=None, on_log=None, on_file=None):
         self.target = (target or "").strip()
         self.outdir = Path(outdir) if outdir else core.app_dir()
@@ -74,6 +76,7 @@ class Watcher:
         self.interval = max(10, int(interval or 30))
         self.limit_min = int(limit_min or 0)
         self.keep_ts = bool(keep_ts)
+        self.transcriber = transcriber      # transcriber.Transcriber 或 None
         self.on_state = on_state or (lambda *_a: None)
         self.on_log = on_log or (lambda _s: None)
         self.on_file = on_file or (lambda *_a: None)
@@ -136,6 +139,41 @@ class Watcher:
         """阻塞录到 ts，期间巡检下播。返回是否录到了内容。"""
         rec_stop = threading.Event()
         box = {}
+        audio_proc = None
+        audio_dir = None
+        pump = None
+        tr_lines = []           # 本场转写行 [(start_sec, text)]
+
+        # ---- 实时转写：独立第二路只抽音频，按段切 wav ----
+        # transcriber 允许传 callable —— 模型还在加载时先返回 None，
+        # 加载好了下一场自动生效，不用重开守播
+        tr = self.transcriber
+        if callable(tr):
+            try:
+                tr = tr()
+            except Exception:
+                tr = None
+        if tr is not None:
+            try:
+                import tempfile
+                import transcriber as tr_mod
+                audio_dir = Path(tempfile.mkdtemp(prefix="vt_aud_"))
+                aargs = core.build_audio_command(
+                    stream_url, audio_dir,
+                    self.limit_min * 60 if self.limit_min else 0)
+                audio_proc = subprocess.Popen(
+                    [str(self.ffmpeg)] + aargs,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, creationflags=core.NO_WINDOW)
+                pump = tr_mod.AudioPump(
+                    audio_dir, tr,
+                    on_line=lambda s, t: tr_lines.append((s, t)))
+                pump.start()
+                self._log("   实时转写已开启（每 20 秒一段）")
+            except Exception as exc:
+                self._log(f"   实时转写启动失败：{exc}")
+                audio_proc = None
+                pump = None
 
         def _log_line(t):
             # 抖音 HLS 的 mime 提示是 ffmpeg 常规噪声，刷屏没用
@@ -184,6 +222,31 @@ class Watcher:
         th.join(timeout=40)
         self._rec_start = 0.0
 
+        # ---- 转写收尾：停音频路，把剩下的段转完 ----
+        if pump:
+            pump.stop()
+        if audio_proc is not None:
+            try:
+                if audio_proc.poll() is None:
+                    core._kill_tree(audio_proc)
+            except Exception:
+                pass
+        if audio_dir is not None and tr is not None:
+            try:
+                seen = pump.seen if pump else set()
+                for f in sorted(audio_dir.glob("seg_*.wav")):
+                    if f.name not in seen and f.stat().st_size > 4000:
+                        tr.feed(f)
+                for _ in range(10):
+                    time.sleep(1)
+                    tr_lines.extend(tr.drain())
+                if tr_lines:
+                    self._log(f"   转写完成，共 {len(tr_lines)} 段")
+            except Exception as exc:
+                self._log(f"   转写收尾失败：{exc}")
+            finally:
+                shutil.rmtree(str(audio_dir), ignore_errors=True)
+
         _ok, msg = box.get("r", (False, "录制线程异常退出"))
         size = ts_path.stat().st_size if ts_path.is_file() else 0
         if size <= 0:
@@ -201,6 +264,18 @@ class Watcher:
                 self._log(f"   （ts 稍后可手动删除：{ts_path.name}）")
             mb = mp4.stat().st_size / 1048576
             self._log(f"   完成 ✓ {mp4.name} {mb:.1f} MB")
+            # 转写稿与 mp4 同名存放，方便对着看
+            if tr_lines:
+                try:
+                    txt = mp4.with_suffix(".txt")
+                    lines = [f"{mp4.stem} 转写稿",
+                             "=" * 44]
+                    for start, text in sorted(tr_lines):
+                        lines.append(f"[{start // 3600:02d}:{start % 3600 // 60:02d}:{start % 60:02d}] {text}")
+                    txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    self._log(f"   转写稿已保存：{txt.name}")
+                except Exception as exc:
+                    self._log(f"   转写稿保存失败：{exc}")
             try:
                 self.on_file(mp4, mb)
             except Exception:
