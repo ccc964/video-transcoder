@@ -27,6 +27,18 @@ def app_dir():
     return Path(__file__).parent
 
 
+def avatar_dir():
+    """主播头像缓存目录。
+
+    打包后 exe 放在用户桌面，如果在 exe 同目录开 avatars 文件夹，
+    桌面上就多一个文件夹 —— 放到 %LOCALAPPDATA% 里，不打扰桌面。
+    """
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(base) / "LiveRec" / "avatars"
+    return Path(__file__).parent / "avatars"
+
+
 def find_ffmpeg(configured=None):
     """优先级：exe 同目录(内置/一键下载) > 用户指定 > PATH > Chocolatey。"""
     candidates = []
@@ -89,6 +101,66 @@ def media_duration(ffprobe_path, media_path):
         return float(json.loads(r.stdout)["format"]["duration"])
     except Exception:
         return None
+
+
+def _mp4_boxes(f, end):
+    """在文件区间里逐个读 mp4 box 头，产出 (类型, 载荷起点, 盒尾)。"""
+    import struct
+    while f.tell() < end:
+        start = f.tell()
+        head = f.read(8)
+        if len(head) < 8:
+            return
+        size = struct.unpack(">I", head[:4])[0]
+        btype = head[4:8]
+        payload = start + 8
+        if size == 1:                      # 64 位长度
+            ext = f.read(8)
+            if len(ext) < 8:
+                return
+            size = struct.unpack(">Q", ext)[0]
+            payload = start + 16
+        elif size == 0:                    # 一直到文件尾
+            size = end - start
+        if size < 8:
+            return
+        yield btype, payload, start + size
+        f.seek(start + size)
+
+
+def media_duration_fast(path):
+    """直接解析 mp4/mov 容器头里的 mvhd 拿时长（秒），失败返回 None。
+
+    比走 ffprobe 快两个数量级（0.1ms vs 155ms/文件）：视频管理要一次扫
+    几百个文件，逐个起进程等不起。
+    """
+    import struct
+    try:
+        total = os.path.getsize(path)
+        with open(path, "rb") as f:
+            for btype, pstart, pend in _mp4_boxes(f, total):
+                if btype != b"moov":
+                    continue
+                f.seek(pstart)
+                for t2, s2, e2 in _mp4_boxes(f, pend):
+                    if t2 != b"mvhd":
+                        continue
+                    f.seek(s2)
+                    ver = f.read(4)
+                    if len(ver) < 4:
+                        return None
+                    if ver[0] == 1:          # 64 位时间戳
+                        f.read(16)          # creation + modification
+                        scale = struct.unpack(">I", f.read(4))[0]
+                        dur = struct.unpack(">Q", f.read(8))[0]
+                    else:
+                        f.read(8)           # creation + modification
+                        scale = struct.unpack(">I", f.read(4))[0]
+                        dur = struct.unpack(">I", f.read(4))[0]
+                    return round(dur / scale, 1) if scale else None
+    except Exception:
+        return None
+    return None
 
 
 # ---------- 命令构造 ----------

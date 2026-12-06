@@ -7,6 +7,7 @@
 - 每个主播一个独立的 watcher.Watcher 实例，互不影响。
 - 界面线程只做轻活，解析/录制全在后台线程，避免卡 UI。
 """
+import base64
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from collections import deque
 from pathlib import Path
@@ -73,10 +75,11 @@ def _now():
 
 
 class Channel:
-    def __init__(self, cid, name, inp):
+    def __init__(self, cid, name, inp, avatar=""):
         self.id = cid
         self.name = name
         self.input = inp
+        self.avatar = avatar or ""     # 头像缓存文件名（avatars/<name>）
         self.state = ST_IDLE
         self.note = ""
         self.title = ""
@@ -87,6 +90,18 @@ class Channel:
         self.last_file = ""
         self.rec_start = 0.0
         self.error = ""
+
+    def avatar_uri(self):
+        """头像的 data URI，前端 <img src> 直接能吃。"""
+        if not self.avatar:
+            return ""
+        try:
+            data = (core.avatar_dir() / self.avatar).read_bytes()
+        except Exception:
+            return ""
+        if not data:
+            return ""
+        return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
     def snapshot(self, outdir):
         st = self.state
@@ -109,6 +124,7 @@ class Channel:
             "sessions": self.sessions,
             "file": self.last_file,
             "error": self.error,
+            "avatar": self.avatar_uri(),
             "today_count": len(today_files),
             "today_size": sum(f["size"] for f in today_files),
             "total_size": sum(f["size"] for f in files),
@@ -131,6 +147,50 @@ def _scan_channel(outdir, name):
                         "mtime": stt.st_mtime})
     except Exception:
         pass
+    return out
+
+
+VIDEO_EXT = {".mp4", ".mkv", ".mov", ".ts", ".flv", ".avi", ".wmv", ".m4v", ".webm"}
+
+
+def _scan_library(root, limit=800):
+    """递归扫目录下的所有视频文件，按修改时间倒序。
+
+    只认扩展名，不解析内容 —— 几百个文件也要秒开。
+    """
+    base = Path(root)
+    out = []
+    if not base.is_dir():
+        return out
+    try:
+        for p in base.rglob("*"):
+            if len(out) >= limit:
+                break
+            if p.suffix.lower() not in VIDEO_EXT:
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                stt = p.stat()
+            except Exception:
+                continue
+            try:
+                rel = p.parent.relative_to(base)
+                folder = "" if str(rel) == "." else str(rel)
+            except Exception:
+                folder = p.parent.name
+            out.append({
+                "name": p.name,
+                "path": str(p),
+                "size": stt.st_size,
+                "mtime": stt.st_mtime,
+                "folder": folder,
+                "stem": p.stem,
+                "dur": core.media_duration_fast(str(p)) or 0,
+            })
+    except Exception:
+        pass
+    out.sort(key=lambda x: x["mtime"], reverse=True)
     return out
 
 
@@ -213,6 +273,9 @@ class Api:
             "outdir": self.cfg.get("tc_outdir") or "",
             "asr_format": self.cfg.get("tc_asr_format") or "both",
         }
+        # 视频管理（独立文件库）的进度表，跟视频处理的队列互不干扰
+        self.lib_prog = {"done": 0, "total": 0, "current": "", "pct": 0,
+                         "ok": 0, "fail": 0, "mode": "", "running": False}
         self._lock = threading.Lock()
         self._win = None
         self._load_channels()
@@ -226,7 +289,8 @@ class Api:
             if not isinstance(r, dict):
                 continue
             cid = r.get("id") or uuid.uuid4().hex[:8]
-            ch = Channel(cid, r.get("name") or "未命名", r.get("input") or "")
+            ch = Channel(cid, r.get("name") or "未命名", r.get("input") or "",
+                         r.get("avatar") or "")
             self.channels[cid] = ch
 
     def _save(self):
@@ -239,7 +303,8 @@ class Api:
             "transcribe": self.transcribe_on,
             "whisper_python": self.cfg.get("whisper_python") or "",
             "whisper_model": self.cfg.get("whisper_model") or "",
-            CFG_KEY: [{"id": c.id, "name": c.name, "input": c.input}
+            CFG_KEY: [{"id": c.id, "name": c.name, "input": c.input,
+                       "avatar": c.avatar}
                       for c in self.channels.values()],
         })
 
@@ -378,9 +443,37 @@ class Api:
         ch = Channel(cid, name, text)
         ch.title = room.get("title") or ""
         self.channels[cid] = ch
+        avatar_file = self._fetch_avatar(cid, room.get("avatar") or "")
+        if avatar_file:
+            ch.avatar = avatar_file
         self._save()
         self.log.add(f"已添加主播：{name}", "ok")
         return {"ok": True, "id": cid, "name": name}
+
+    def _fetch_avatar(self, cid, url):
+        """把主播头像抓到本地缓存（avatars/<cid>.jpg）。
+
+        抓不到就静默跳过 —— 前端会退回首字占位，不该因为头像拦住添加。
+        """
+        if not url:
+            return ""
+        try:
+            d = core.avatar_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            req = urllib.request.Request(url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                              "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                "Referer": "https://live.douyin.com/",
+            })
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = resp.read()
+            if len(data) < 64 or not data.startswith(b"\xff\xd8"):
+                return ""
+            fn = f"{cid}.jpg"
+            (d / fn).write_bytes(data)
+            return fn
+        except Exception:
+            return ""
 
     def remove_channel(self, cid):
         ch = self.channels.get(cid)
@@ -494,6 +587,7 @@ class Api:
                 "opts": dict(self.tc_opts),
                 "mode": self.vp_mode,
             },
+            "library": {"prog": dict(self.lib_prog)},
             "install": self.installer.status(),
         }
 
@@ -749,13 +843,92 @@ class Api:
         self.vp_mode = "transcribe" if str(mode) == "transcribe" else "transcode"
         return {"ok": True, "mode": self.vp_mode}
 
+    # ---------------- 视频管理（独立文件库） ----------------
+
+    def library(self, root=""):
+        """扫描目录下的全部视频文件，供「视频管理」列表使用。
+
+        跟视频处理的队列是两回事：这里扫的是「已经录好躺在硬盘上的文件」，
+        递归进所有子目录，不依赖主播是否还在列表里。
+        """
+        base = Path(root) if root else Path(self.outdir)
+        files = _scan_library(base)
+        for f in files:
+            p = Path(f["path"])
+            f["has_txt"] = p.with_suffix(".txt").is_file()
+            f["has_srt"] = p.with_suffix(".srt").is_file()
+        return {"ok": True, "root": str(base), "files": files}
+
+    def lib_pick_dir(self):
+        """选一个要管理的目录（不改动录制保存位置）。"""
+        import webview
+        try:
+            res = self._win.create_file_dialog(webview.FOLDER_DIALOG)
+            if res:
+                return {"ok": True, "path": str(res[0])}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": False}
+
+    def lib_process(self, paths, mode="transcribe"):
+        """从「视频管理」直接处理选中的文件：转写或转码。
+
+        复用视频处理那套后台执行器，但用独立进度表，且**不切换前端视图** ——
+        用户留在视频管理里就能看到进度。
+        """
+        if self.tc_running:
+            return {"ok": False, "error": "已有任务在跑，先等它结束"}
+        picked = []
+        for raw in (paths or []):
+            p = Path(str(raw))
+            if p.is_file():
+                picked.append({"path": str(p), "name": p.name,
+                               "size": p.stat().st_size})
+        if not picked:
+            return {"ok": False, "error": "没有选中的文件"}
+        ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
+        if not ff:
+            return {"ok": False, "error": "未找到 ffmpeg"}
+
+        self.tc_files = picked
+        self.vp_mode = "transcribe" if mode == "transcribe" else "transcode"
+        self.tc_running = True
+        self.tc_stop_ev = threading.Event()
+        self.lib_prog = {"done": 0, "total": len(picked), "current": "",
+                         "pct": 0, "ok": 0, "fail": 0,
+                         "mode": self.vp_mode, "running": True}
+        target = self._tc_run if self.vp_mode == "transcode" else self._tr_run
+
+        def _runner():
+            try:
+                # 产物落在源文件旁边 —— 视频管理里点的「一键」，用户就该
+                # 在原目录里找到 .txt / .srt，不该被「视频处理」的输出目录带跑。
+                target(ff, picked, self.lib_prog, "")
+            finally:
+                self.lib_prog["running"] = False
+                self.lib_prog["current"] = ""
+
+        threading.Thread(target=_runner, daemon=True).start()
+        word = "转写" if self.vp_mode == "transcribe" else "转码"
+        self.log.add(f"视频管理：开始{word} {len(picked)} 个文件", "ok")
+        return {"ok": True, "count": len(picked), "mode": self.vp_mode}
+
+    def lib_stop(self):
+        if not self.lib_prog.get("running"):
+            return {"ok": False, "error": "没有在跑的任务"}
+        self.tc_stop_ev.set()
+        self.log.add("视频管理：已请求停止", "warn")
+        return {"ok": True}
+
     # ---------------- 视频转写 ----------------
 
-    def _tr_run(self, ff):
+    def _tr_run(self, ff, items=None, prog=None, outdir=None):
         """对视频文件做语音转写：抽音轨 → 识别 → 出 txt / srt。"""
-        items = list(self.tc_files)
+        items = list(self.tc_files if items is None else items)
+        prog = self.tc_prog if prog is None else prog
         fmt = self.tc_opts.get("asr_format", "txt")
-        outdir = (self.tc_opts.get("outdir") or "").strip()
+        if outdir is None:
+            outdir = (self.tc_opts.get("outdir") or "").strip()
         tmpd = tempfile.mkdtemp(prefix="vp_asr_")
 
         # 优先复用实时转写那个实例（省一次模型加载），忙就自己起一个
@@ -765,7 +938,7 @@ class Api:
             spec = transcriber.pick_engine(transcriber.probe_engines(),
                                            self.cfg.get("asr_engine") or "")
             if not spec:
-                self.tc_prog["fail"] = len(items)
+                prog["fail"] = len(items)
                 self.log.add("没有可用的识别引擎，请先在设置里一键搭建", "err")
                 self.tc_running = False
                 shutil.rmtree(tmpd, ignore_errors=True)
@@ -774,7 +947,7 @@ class Api:
             tr = transcriber.Transcriber(spec, hotwords=HOTWORDS,
                                          on_log=lambda t: self.log.add(t, "muted"))
             if not tr.start(timeout=240):
-                self.tc_prog["fail"] = len(items)
+                prog["fail"] = len(items)
                 self.log.add(f"识别引擎启动失败：{tr.error}", "err")
                 self.tc_running = False
                 shutil.rmtree(tmpd, ignore_errors=True)
@@ -786,8 +959,8 @@ class Api:
                 if self.tc_stop_ev.is_set():
                     break
                 src = Path(item["path"])
-                self.tc_prog["current"] = src.name
-                self.tc_prog["pct"] = 0
+                prog["current"] = src.name
+                prog["pct"] = 0
                 self.log.add(f"转写中：{src.name}", "info")
                 try:
                     wav = Path(tmpd) / f"{src.stem}.wav"
@@ -835,7 +1008,7 @@ class Api:
                         (base / f"{src.stem}.srt").write_text(
                             _to_srt(all_segs), encoding="utf-8")
                         wrote.append(".srt")
-                    self.tc_prog["ok"] += 1
+                    prog["ok"] += 1
                     self.log.add(
                         f"转写完成：{src.stem}"
                         f"（{len(text or '')} 字，{len(all_segs)} 段 → {' '.join(wrote)}）",
@@ -845,10 +1018,10 @@ class Api:
                     except Exception:
                         pass
                 except Exception as exc:
-                    self.tc_prog["fail"] += 1
+                    prog["fail"] += 1
                     self.log.add(f"转写失败：{src.name} — {exc}", "err")
-                self.tc_prog["done"] += 1
-                self.tc_prog["pct"] = 100
+                prog["done"] += 1
+                prog["pct"] = 100
         finally:
             if own:
                 try:
@@ -856,11 +1029,11 @@ class Api:
                 except Exception:
                     pass
             shutil.rmtree(tmpd, ignore_errors=True)
-            self.tc_prog["current"] = ""
+            prog["current"] = ""
             self.tc_running = False
             self.log.add(f"转写任务结束"
-                         f"（成功 {self.tc_prog['ok']}，失败 {self.tc_prog['fail']}）",
-                         "ok" if not self.tc_prog["fail"] else "warn")
+                         f"（成功 {prog['ok']}，失败 {prog['fail']}）",
+                         "ok" if not prog["fail"] else "warn")
 
     def tc_stop(self):
         if not self.tc_running:
@@ -869,24 +1042,26 @@ class Api:
         self.log.add("已请求停止转码（等当前文件收尾）", "warn")
         return {"ok": True}
 
-    def _tc_run(self, ff):
+    def _tc_run(self, ff, items=None, prog=None, outdir=None):
         fp = core.find_ffprobe(ff)
         mode = self.tc_opts.get("mode", "copy")
         fmt = self.tc_opts.get("format", "mp4")
         cq = int(self.tc_opts.get("cq", 23))
-        outdir = (self.tc_opts.get("outdir") or "").strip()
+        if outdir is None:
+            outdir = (self.tc_opts.get("outdir") or "").strip()
         nvh = core.has_encoder(ff, "h264_nvenc")
         nv5 = core.has_encoder(ff, "hevc_nvenc")
-        items = list(self.tc_files)
-        self.tc_prog["total"] = len(items)
-        self.tc_prog["done"] = 0
+        items = list(self.tc_files if items is None else items)
+        prog = self.tc_prog if prog is None else prog
+        prog["total"] = len(items)
+        prog["done"] = 0
 
         for item in items:
             if self.tc_stop_ev.is_set():
                 break
             src = Path(item["path"])
-            self.tc_prog["current"] = src.name
-            self.tc_prog["pct"] = 0
+            prog["current"] = src.name
+            prog["pct"] = 0
             self.log.add(f"转码中：{src.name}", "info")
             try:
                 base = Path(outdir) if outdir else src.parent
@@ -896,26 +1071,26 @@ class Api:
                 args, _lossless = core.build_command(mode, cq, src, dst, nvh, nv5)
                 ok, msg = core.run_ffmpeg(
                     ff, args, duration=dur or None,
-                    on_progress=lambda p: self.tc_prog.__setitem__("pct", int(p * 100)),
+                    on_progress=lambda p: prog.__setitem__("pct", int(p * 100)),
                     on_log=lambda t: None,
                     stop_event=self.tc_stop_ev)
                 if ok and dst.is_file():
-                    self.tc_prog["ok"] += 1
+                    prog["ok"] += 1
                     self.log.add(f"完成：{dst.name}（{dst.stat().st_size / 1048576:.1f} MB）", "ok")
                 else:
-                    self.tc_prog["fail"] += 1
+                    prog["fail"] += 1
                     self.log.add(f"失败：{src.name} — {msg}", "err")
             except Exception as exc:
-                self.tc_prog["fail"] += 1
+                prog["fail"] += 1
                 self.log.add(f"失败：{src.name} — {exc}", "err")
-            self.tc_prog["done"] += 1
-            self.tc_prog["pct"] = 100
+            prog["done"] += 1
+            prog["pct"] = 100
 
-        self.tc_prog["current"] = ""
+        prog["current"] = ""
         self.tc_running = False
         self.log.add("转码任务结束"
-                     f"（成功 {self.tc_prog['ok']}，失败 {self.tc_prog['fail']}）",
-                     "ok" if not self.tc_prog["fail"] else "warn")
+                     f"（成功 {prog['ok']}，失败 {prog['fail']}）",
+                     "ok" if not prog["fail"] else "warn")
 
     # ---------------- 设置 ----------------
 

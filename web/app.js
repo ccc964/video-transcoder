@@ -5,12 +5,20 @@
 const S = {
   data: null,          // 最近一次 state()
   selected: null,      // 当前选中的主播 id
-  view: 'channel',     // channel（主播面板） | transcode（批量转码）
+  view: 'channel',     // channel（主播面板） | transcode（视频处理） | library（视频管理）
   logOpen: false,
   busy: false,
   env: null,           // 最近一次 env()
   engines: null,       // 最近一次引擎探测结果
   installing: false,   // 一键搭建进行中
+  lib: {               // 视频管理（独立文件库）
+    root: '',          // 管理的目录，空 = 用录制保存目录
+    files: [],
+    sel: new Set(),    // 勾选的文件路径
+    query: '',
+    sort: 'new',
+    loaded: false,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -75,7 +83,9 @@ function renderSidebar(list) {
           : (c.error && c.state === 'error' ? '出错' : STATE_TEXT[c.state] || '')));
     return `
       <div class="channel${active}${rec}" data-id="${c.id}">
-        <div class="avatar" style="${avatarStyle(c.name)}">${esc(c.name.slice(0, 1))}</div>
+        ${c.avatar
+          ? `<img class="avatar-img" src="${c.avatar}" alt="">`
+          : `<div class="avatar" style="${avatarStyle(c.name)}">${esc(c.name.slice(0, 1))}</div>`}
         <div class="ch-meta">
           <div class="ch-name">${esc(c.name)}</div>
           <div class="ch-state"><i class="dot ${DOT_CLASS[c.state] || 'dot-off'}"></i>${esc(st)}</div>
@@ -123,10 +133,21 @@ function renderTopbar(ch, view) {
           <circle cx="10" cy="11" r="1.7" fill="currentColor" stroke="none"/>
         </svg>
       </button>`;
-  if (view === 'transcode') {
+  if (view === 'transcode' || view === 'library') {
+    const title = view === 'library' ? '视频管理' : '视频处理';
     bar.innerHTML = `
-      <div class="topbar-left"><h1>批量转码</h1></div>
-      <div class="topbar-right">${setBtn}</div>`;
+      <div class="topbar-left"><h1>${title}</h1></div>
+      <div class="topbar-right">
+        ${view === 'library' ? `
+        <button class="icon-btn" id="btnLibDir" title="打开当前目录">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M1.8 4.2h4.1l1.3 1.6h7v6.4a1 1 0 0 1-1 1H1.8a1 1 0 0 1-1-1V4.2Z"
+                  stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+        </button>` : ''}
+        ${setBtn}
+      </div>`;
+    const elDir = $('btnLibDir');
+    if (elDir) elDir.onclick = () => api('reveal', S.lib.root || '');
     $('btnSet').onclick = openSettings;
     return;
   }
@@ -331,17 +352,37 @@ function render(data) {
     S.selected = list.length ? list[0].id : null;
   }
   const ch = list.find((c) => c.id === S.selected);
+  // 换视图时必须把内容区清空、各视图的签名守卫也要重置。
+  // 否则 renderMain 覆盖掉 #scroll 之后，renderTranscode 会因为签名没变
+  // 而跳过重建 —— 结果标题写着「视频处理」，内容却还是主播面板。
+  const box = $('scroll');
+  if (S.lastView !== S.view) {
+    S.lastView = S.view;
+    box.innerHTML = '';
+    box.dataset.vpSig = '';
+    box.dataset.libSig = '';
+  }
   renderSidebar(list);
   renderSideFoot(data.disk || {});
+  syncNav();
   if (S.view === 'transcode') {
     renderTopbar(null, 'transcode');
     renderTranscode(data.transcode || {});
+  } else if (S.view === 'library') {
+    renderTopbar(null, 'library');
+    renderLibrary();
   } else {
     renderTopbar(ch);
     renderMain(ch);
   }
   renderLogs(data.logs || []);
   updateInstallUI(data.install || {});
+}
+
+/* 侧栏高亮跟着当前视图走 */
+function syncNav() {
+  $('navTranscode').classList.toggle('is-on', S.view === 'transcode');
+  $('navLibrary').classList.toggle('is-on', S.view === 'library');
 }
 
 async function poll() {
@@ -361,6 +402,18 @@ const MODES = [
 
 function renderTranscode(tc) {
   const box = $('scroll');
+  // 轮询每秒都会调 render()。若每次都重建 DOM，用户点开下拉菜单的瞬间
+  // 节点就被换掉了，菜单立刻收起 —— 看起来就是「点击自动跳没」。
+  // 内容没变就跳过重建，交互控件（尤其 select）才留得住。
+  //
+  // 签名里刻意不含 prog：处理任务时进度每秒都在变，带上它就会每秒重建，
+  // 下拉框照样会被打断。进度条单独更新（见 updateTcProg）。
+  const sig = JSON.stringify([tc.mode, tc.running, tc.files, tc.opts]);
+  if (box.dataset.vpSig === sig) {
+    updateTcProg(tc);
+    return;
+  }
+  box.dataset.vpSig = sig;
   const files = tc.files || [];
   const prog = tc.prog || { pct: 0, done: 0, total: 0, current: '' };
   const opts = tc.opts || {};
@@ -461,7 +514,7 @@ function renderTranscode(tc) {
         <span></span>
       </div>`}
     </section>
-    ${progLine}
+    <div id="tcProgBox">${progLine}</div>
     <div class="tc-actions">
       ${running
         ? '<button class="btn btn-danger" id="tcStop">停止</button>'
@@ -517,6 +570,296 @@ function renderTranscode(tc) {
   };
   const elStop = $('tcStop');
   if (elStop) elStop.onclick = async () => { await api('tc_stop'); await poll(); };
+}
+
+/* 进度条单独更新 —— 不进签名守卫，避免每秒重建打断下拉菜单 */
+function updateTcProg(tc) {
+  const holder = $('tcProgBox');
+  if (!holder) return;
+  const prog = tc.prog || {};
+  const running = !!tc.running;
+  if (!running && !prog.total) {
+    if (holder.innerHTML) holder.innerHTML = '';
+    return;
+  }
+  holder.innerHTML = running || prog.total
+    ? `<div class="tc-prog">
+         <div class="tc-prog-bar"><span style="width:${prog.pct || 0}%"></span></div>
+         <div class="tc-prog-text">
+           ${running
+             ? `正在处理：${esc(prog.current || '')} · ${prog.done}/${prog.total} · ${prog.pct || 0}%`
+             : `上次完成 ${prog.done}/${prog.total}（成功 ${prog.ok || 0}，失败 ${prog.fail || 0}）`}
+         </div>
+       </div>`
+    : '';
+}
+
+/* ---------------- 视频管理（独立文件库） ----------------
+   和「视频处理」是两件独立的事：
+     视频处理 = 参数配置台（画质/格式/输出目录）→ 手动往队列里塞文件
+     视频管理 = 已录好文件的清单 → 勾选后一键转写/一键转码
+   两边不共用视图结构，也不互相跳转，操作完留在原地看进度。
+   ------------------------------------------------- */
+
+const LIB_SORTS = [
+  ['new', '最新在前'],
+  ['old', '最旧在前'],
+  ['big', '体积从大'],
+  ['small', '体积从小'],
+  ['name', '按文件名'],
+];
+
+const fmtDur = (s) => {
+  s = Math.max(0, Math.round(s || 0));
+  if (!s) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(ss)}` : `${m}:${p(ss)}`;
+};
+
+const fmtStamp = (ts) => {
+  const d = new Date((ts || 0) * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+function libVisible() {
+  let list = S.lib.files.slice();
+  const q = S.lib.query.trim().toLowerCase();
+  if (q) {
+    list = list.filter((f) =>
+      f.name.toLowerCase().includes(q) ||
+      (f.folder || '').toLowerCase().includes(q));
+  }
+  const by = S.lib.sort;
+  list.sort((a, b) => {
+    if (by === 'old') return a.mtime - b.mtime;
+    if (by === 'big') return b.size - a.size;
+    if (by === 'small') return a.size - b.size;
+    if (by === 'name') return a.name.localeCompare(b.name, 'zh-CN');
+    return b.mtime - a.mtime;
+  });
+  return list;
+}
+
+async function loadLibrary() {
+  try {
+    const r = await window.pywebview.api.library(S.lib.root);
+    if (r && r.ok) {
+      S.lib.root = r.root;
+      S.lib.files = r.files || [];
+      S.lib.loaded = true;
+      // 清掉已经不存在的勾选
+      const alive = new Set(S.lib.files.map((f) => f.path));
+      for (const p of Array.from(S.lib.sel)) {
+        if (!alive.has(p)) S.lib.sel.delete(p);
+      }
+    }
+  } catch (e) { /* 窗口还没就绪 */ }
+  renderLibrary();
+}
+
+function renderLibrary() {
+  const box = $('scroll');
+  // 外壳只在第一次建好，之后不重建 —— 否则每秒轮询会把搜索框整个换掉，
+  // 用户正在打字就丢焦点了。
+  if (!box.querySelector('#libBar')) {
+    box.innerHTML = `
+      <section class="lib-bar" id="libBar"></section>
+      <section class="panel lib-panel">
+        <div class="panel-head"><h2>文件</h2></div>
+        <div id="libList"></div>
+      </section>`;
+  }
+  const bar = $('libBar');
+  const listBox = $('libList');
+
+  // 工具条：目录/排序变了才重建（搜索框输入时不重建，否则焦点会丢）
+  const barSig = JSON.stringify([S.lib.files, S.lib.sort, S.lib.root]);
+  if (bar.dataset.sig !== barSig) {
+    bar.dataset.sig = barSig;
+    bar.innerHTML = `
+      <div class="lib-bar-top">
+        <div class="lib-search-wrap">
+          <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
+            <circle cx="5.6" cy="5.6" r="3.6" stroke="currentColor" stroke-width="1.3"/>
+            <path d="m8.4 8.4 2.6 2.6" stroke="currentColor" stroke-width="1.3"
+                  stroke-linecap="round"/></svg>
+          <input class="lib-search" id="libSearch" placeholder="搜索文件名或目录…"
+                 value="${esc(S.lib.query)}">
+        </div>
+        <select class="lib-sort" id="libSort">
+          ${LIB_SORTS.map(([v, n]) =>
+            `<option value="${v}"${v === S.lib.sort ? ' selected' : ''}>${n}</option>`).join('')}
+        </select>
+        <button class="btn btn-ghost" id="libPick">切换目录</button>
+        <button class="btn btn-ghost" id="libReload">刷新</button>
+        <span class="lib-root" title="${esc(S.lib.root)}">${esc(S.lib.root || '录制保存目录')}</span>
+      </div>
+      <div class="lib-bar-bot">
+        <span class="lib-count" id="libCount"></span>
+        <span class="lib-sel" id="libSelInfo"></span>
+        <span class="lib-spacer"></span>
+        <button class="btn btn-ghost" id="libSelAll">全选</button>
+        <button class="btn btn-primary" id="libBatchTr">批量转写</button>
+        <button class="btn btn-primary" id="libBatchTc">批量转码</button>
+      </div>
+      <div class="lib-prog" id="libProg" hidden>
+        <div class="tc-prog-bar"><span id="libProgBar"></span></div>
+        <div class="tc-prog-text" id="libProgText"></div>
+        <button class="btn btn-danger" id="libStop">停止</button>
+      </div>`;
+    bindLibBar();
+  }
+
+  // 列表：可见内容或勾选状态变了才重建
+  const visible = libVisible();
+  const listSig = JSON.stringify([
+    visible.map((f) => [f.path, f.size, f.has_txt, f.has_srt]),
+    Array.from(S.lib.sel).sort(),
+  ]);
+  if (listBox.dataset.sig !== listSig) {
+    listBox.dataset.sig = listSig;
+    listBox.innerHTML = libListHTML(visible);
+    bindLibList();
+  }
+  syncLibCount();
+  updateLibProg();
+}
+
+function libListHTML(list) {
+  if (!list.length) {
+    return `<div class="empty-block">${S.lib.loaded
+      ? '这个目录下没有找到视频文件' : '正在读取目录…'}</div>`;
+  }
+  return `<div class="lib-list">${list.map((f) => {
+    const on = S.lib.sel.has(f.path);
+    const tags = [];
+    if (f.folder) tags.push(`<em class="lib-tag">${esc(f.folder)}</em>`);
+    tags.push(`<em class="lib-tag">${fmtSize(f.size)}</em>`);
+    if (f.dur) tags.push(`<em class="lib-tag">${fmtDur(f.dur)}</em>`);
+    tags.push(`<em class="lib-tag">${fmtStamp(f.mtime)}</em>`);
+    if (f.has_srt) tags.push(`<em class="lib-tag is-ok">有字幕</em>`);
+    else if (f.has_txt) tags.push(`<em class="lib-tag is-ok">有文稿</em>`);
+    return `
+      <div class="lib-row${on ? ' is-on' : ''}" data-p="${esc(f.path)}">
+        <label class="lib-check">
+          <input type="checkbox" ${on ? 'checked' : ''}>
+        </label>
+        <div class="lib-icon">${esc((f.name.split('.').pop() || '?').toUpperCase().slice(0, 4))}</div>
+        <div class="lib-main">
+          <div class="lib-name" title="${esc(f.path)}">${esc(f.name)}</div>
+          <div class="lib-tags">${tags.join('')}</div>
+        </div>
+        <div class="lib-actions">
+          <button class="row-btn lib-do" data-m="transcribe">转写</button>
+          <button class="row-btn lib-do" data-m="transcode">转码</button>
+          <button class="row-btn lib-open">定位</button>
+        </div>
+      </div>`;
+  }).join('')}</div>`;
+}
+
+function syncLibCount() {
+  const total = S.lib.files.reduce((s, f) => s + (f.size || 0), 0);
+  const c = $('libCount');
+  if (c) c.textContent = `${S.lib.files.length} 个视频 · ${fmtSize(total)}`;
+  const s = $('libSelInfo');
+  if (s) s.textContent = S.lib.sel.size
+    ? `已选 ${S.lib.sel.size} 个` : '勾选后可批量处理';
+  const list = libVisible();
+  const all = $('libSelAll');
+  if (all) {
+    all.textContent = (S.lib.sel.size && S.lib.sel.size === list.length && list.length)
+      ? '取消全选' : '全选';
+  }
+  const bt = $('libBatchTr');
+  const bc = $('libBatchTc');
+  if (bt) bt.disabled = !S.lib.sel.size;
+  if (bc) bc.disabled = !S.lib.sel.size;
+}
+
+function updateLibProg() {
+  const box = $('libProg');
+  if (!box) return;
+  const prog = (S.data && S.data.library && S.data.library.prog) || {};
+  const running = !!prog.running;
+  box.hidden = !running;
+  if (running) {
+    $('libProgBar').style.width = (prog.pct || 0) + '%';
+    const word = prog.mode === 'transcode' ? '转码' : '转写';
+    $('libProgText').textContent =
+      `${word}中：${prog.current || ''} · ${prog.done}/${prog.total} · ${prog.pct || 0}%`;
+  }
+  // 任务刚结束 → 列表里可能多出文稿/字幕，刷新一次
+  if (S.libWasRunning && !running) loadLibrary();
+  S.libWasRunning = running;
+}
+
+function bindLibBar() {
+  const search = $('libSearch');
+  if (search) {
+    search.oninput = () => {
+      S.lib.query = search.value;
+      const listBox = $('libList');
+      if (listBox) listBox.dataset.sig = '';      // 强制重建列表
+      renderLibrary();
+    };
+  }
+  const sort = $('libSort');
+  if (sort) sort.onchange = () => { S.lib.sort = sort.value; renderLibrary(); };
+  const pick = $('libPick');
+  if (pick) {
+    pick.onclick = async () => {
+      const r = await window.pywebview.api.lib_pick_dir();
+      if (r && r.ok) { S.lib.root = r.path; S.lib.sel.clear(); await loadLibrary(); }
+    };
+  }
+  const reload = $('libReload');
+  if (reload) reload.onclick = () => loadLibrary();
+  const selAll = $('libSelAll');
+  if (selAll) {
+    selAll.onclick = () => {
+      const list = libVisible();
+      if (S.lib.sel.size && S.lib.sel.size === list.length) S.lib.sel.clear();
+      else list.forEach((f) => S.lib.sel.add(f.path));
+      renderLibrary();
+    };
+  }
+  const bt = $('libBatchTr');
+  if (bt) bt.onclick = () => libProcess(Array.from(S.lib.sel), 'transcribe');
+  const bc = $('libBatchTc');
+  if (bc) bc.onclick = () => libProcess(Array.from(S.lib.sel), 'transcode');
+  const stop = $('libStop');
+  if (stop) stop.onclick = () => api('lib_stop');
+}
+
+function bindLibList() {
+  document.querySelectorAll('#libList .lib-row').forEach((row) => {
+    const path = row.dataset.p;
+    const cb = row.querySelector('input[type=checkbox]');
+    if (cb) {
+      cb.onchange = () => {
+        if (cb.checked) S.lib.sel.add(path);
+        else S.lib.sel.delete(path);
+        renderLibrary();
+      };
+    }
+    row.querySelectorAll('.lib-do').forEach((b) => {
+      b.onclick = (e) => { e.stopPropagation(); libProcess([path], b.dataset.m); };
+    });
+    const open = row.querySelector('.lib-open');
+    if (open) open.onclick = (e) => { e.stopPropagation(); api('reveal', path); };
+  });
+}
+
+async function libProcess(paths, mode) {
+  const list = (paths || []).filter(Boolean);
+  if (!list.length) return;
+  const r = await api('lib_process', list, mode);
+  if (r && !r.ok) alert(r.error || '操作失败');
 }
 
 /* ---------------- 动作 ---------------- */
@@ -739,8 +1082,12 @@ function bind() {
   $('btnAdd').onclick = openModal;
   $('navTranscode').onclick = () => {
     S.view = S.view === 'transcode' ? 'channel' : 'transcode';
-    $('navTranscode').classList.toggle('is-on', S.view === 'transcode');
     render(S.data);
+  };
+  $('navLibrary').onclick = () => {
+    S.view = S.view === 'library' ? 'channel' : 'library';
+    render(S.data);
+    if (S.view === 'library' && !S.lib.loaded) loadLibrary();
   };
   $('modalCancel').onclick = closeModal;
   $('modalOk').onclick = submitModal;

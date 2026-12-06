@@ -1,0 +1,219 @@
+/* ==========================================================================
+   视频管理（独立文件库）样式
+   和「视频处理」区分开：这里是清单 + 批量操作，不是参数配置台。
+   ========================================================================== */
+
+.lib-bar {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
+}
+
+.lib-bar-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lib-bar-bot {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-top: 11px;
+}
+
+.lib-spacer { flex: 1; }
+
+.lib-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 210px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text-3);
+  transition: border-color .13s ease;
+}
+
+.lib-search-wrap:focus-within { border-color: var(--blue); }
+
+.lib-search {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.lib-sort {
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.lib-sort:focus { border-color: var(--blue); }
+
+.lib-root {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.lib-count {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-sel { font-size: 12px; color: var(--text-3); }
+
+/* ---------- 处理进度 ---------- */
+
+.lib-prog {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 11px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+
+.lib-prog[hidden] { display: none; }
+
+.lib-prog .tc-prog-bar {
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.lib-prog .tc-prog-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--blue);
+  transition: width .25s ease;
+}
+
+.lib-prog .tc-prog-text {
+  flex: none;
+  min-width: 250px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 文件清单 ---------- */
+
+.lib-panel { padding-bottom: 6px; }
+
+.lib-list { padding: 0 8px; }
+
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  transition: background .13s ease;
+}
+
+.lib-row:hover { background: rgba(0, 0, 0, .035); }
+.lib-row.is-on { background: rgba(0, 113, 227, .07); }
+
+.lib-check {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.lib-check input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
+.lib-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(0, 113, 227, .1);
+  color: var(--blue);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+
+.lib-main { flex: 1; min-width: 0; }
+
+.lib-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.lib-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.lib-tag {
+  font-style: normal;
+  font-size: 10px;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, .045);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-tag.is-ok {
+  background: rgba(52, 199, 89, .13);
+  color: #1e9e46;
+}
+
+.lib-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* .row-btn 默认 opacity:0，靠 .file-row:hover 才显现 ——
+   视频管理的行是 .lib-row，那条规则匹配不上，按钮会一直隐形。
+   这里显式点亮，「一键转写/转码」是主功能，不该藏起来。 */
+.lib-row .row-btn { opacity: 1; }
+
+.lib-row:hover .lib-actions,
+.lib-row.is-on .lib-actions { opacity: 1; }

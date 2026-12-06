@@ -640,6 +640,28 @@ class DouyinLiveExtractor:
         except Exception:
             return value
 
+    @staticmethod
+    def _extract_avatar(html: str) -> str:
+        """从直播间页面扒主播头像 URL。
+
+        页面里嵌的是转义过的 JSON（\\" ），主播头像在 owner 块的
+        avatar_thumb / avatar_medium / avatar_larger 里。
+        """
+        if not html:
+            return ""
+        m = re.search(
+            r'owner\\":\{(?P<body>.{0,4000}?)\\"avatar_'
+            r'(?:larger|medium|thumb)\\":\{\\"url_list\\":\[\\"(?P<u>[^"\\]+)\\"',
+            html, re.DOTALL)
+        if m:
+            return m.group("u").replace("\\u002F", "/").replace("\\/", "/")
+        # 兜底：任意带 aweme-avatar 的完整 URL
+        plain = html.replace('\\"', '"')
+        m = re.search(
+            r'(https://p\d+\.douyinpic\.com/aweme/[^"\s]*?aweme-avatar/[^"\s]+)',
+            plain)
+        return m.group(1) if m else ""
+
     # ----- 单人解析 -----
 
     def _resolve_candidate(self, candidate: str) -> Optional[Dict[str, object]]:
@@ -675,6 +697,7 @@ class DouyinLiveExtractor:
         room["candidate"] = candidate
         room["live_url"] = response.geturl()
         room["streams"] = streams
+        room["avatar"] = self._extract_avatar(html)
         room["is_live"] = self._has_streams(streams) and room.get("status") == 2
         return room
 

@@ -24,6 +24,14 @@ engine/
 vt_config.json
 .lasterr
 
+# ---- 主播头像缓存（运行时从抖音抓取生成）----
+avatars/
+
+# ---- 开发调试产物 ----
+devshots/
+smoke_report.txt
+exe_smoke.txt
+
 # ---- 编辑器 / 系统 ----
 .vscode/
 .idea/
