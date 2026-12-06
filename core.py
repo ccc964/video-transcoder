@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import douyin
@@ -131,6 +132,50 @@ def build_command(mode, cq, src, dst, nvenc_h264=True, nvenc_h265=True):
 _TIME_RE = re.compile(r"out_time=(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
+def _kill_tree(proc):
+    """杀掉 ffmpeg 及其子进程。
+
+    Chocolatey 装的 ffmpeg.exe 是个 shim，真正的 ffmpeg 是它拉起的子进程。
+    只 terminate 父进程会留下孤儿进程继续写文件 —— 表现出来就是：点了停止，
+    进程不退、录制的 ts 被占着删不掉。所以 Windows 上先用 taskkill /T 杀整棵树。
+    """
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=NO_WINDOW, timeout=15)
+        except Exception:
+            pass
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+    except Exception:
+        pass
+
+
+def _stop_killer(proc, stop_event):
+    """后台线程盯停止标志。
+
+    为什么不只在主循环里检查：ffmpeg 用 -loglevel warning 时可能长时间不输出，
+    `for line in proc.stdout` 会一直阻塞，停止信号就永远等不到 —— 守播里点了停止
+    半天没反应、文件删不掉，就是这么来的。
+    """
+    while proc.poll() is None:
+        if stop_event.wait(0.3):
+            _kill_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+            return
+
+
 def run_ffmpeg(ffmpeg_path, args, duration=None,
                on_progress=None, on_log=None, stop_event=None):
     """阻塞执行。返回 (是否成功, 失败原因)。on_progress(0~1)、on_log(文本)。"""
@@ -141,6 +186,11 @@ def run_ffmpeg(ffmpeg_path, args, duration=None,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace",
                             bufsize=1, creationflags=NO_WINDOW)
+    killer = None
+    if stop_event is not None:
+        killer = threading.Thread(target=_stop_killer, args=(proc, stop_event),
+                                  daemon=True)
+        killer.start()
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -158,7 +208,7 @@ def run_ffmpeg(ffmpeg_path, args, duration=None,
                 if on_log:
                     on_log(line)
             if stop_event is not None and stop_event.is_set():
-                proc.terminate()
+                _kill_tree(proc)
                 try:
                     proc.wait(timeout=5)
                 except Exception:
@@ -172,6 +222,12 @@ def run_ffmpeg(ffmpeg_path, args, duration=None,
         try:
             if proc.poll() is None:
                 proc.kill()
+        except Exception:
+            pass
+        # 不关 stdout 的话，Windows 上文件句柄会多占一会儿，导致删不掉 ts
+        try:
+            if proc.stdout:
+                proc.stdout.close()
         except Exception:
             pass
 

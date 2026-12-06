@@ -28,6 +28,11 @@ def run(argv):
                     help="只解析 --record 给的地址并列出可用画质，不录制")
     ap.add_argument("--wait", nargs="?", const=0, type=int, default=None,
                     metavar="SEC", help="未开播时等待开播再录；可选最长等待秒数（默认不限）")
+    ap.add_argument("--watch", default="", metavar="TARGET",
+                    help="守播：开播自动录、下播自动收尾、然后继续等下一场。"
+                         "填抖音号 / 直播间链接，或 m3u8 / flv / rtmp 直链")
+    ap.add_argument("--interval", type=int, default=30,
+                    help="配合 --watch：检测间隔秒数（默认 30）")
     ap.add_argument("--transcode", choices=["h264", "h265"], default="",
                     help="录完自动重编码为指定编码（默认不重编码）")
     ap.add_argument("--install-ffmpeg", action="store_true",
@@ -73,6 +78,39 @@ def run(argv):
     if not ffmpeg:
         print("未找到 ffmpeg，请用 --ffmpeg 指定路径")
         return 2
+
+    # ---- 守播：循环等开播 → 录 → 收尾 → 再等 ----
+    if a.watch:
+        import time
+        import watcher as wm
+
+        outdir = Path(a.outdir) if a.outdir else Path(".")
+        outdir.mkdir(parents=True, exist_ok=True)
+        quality = core.normalize_quality(a.quality)
+        if quality is None and a.quality.lower() not in ("auto", ""):
+            print(f"未知画质「{a.quality}」，可用：auto/or4/uhd/hd/sd/ld")
+            return 2
+        print(f"[守] {a.watch} | 每 {a.interval}s 检测 | 存到 {outdir}")
+        wt = wm.Watcher(
+            a.watch, outdir, ffmpeg, core.find_ffprobe(ffmpeg),
+            quality=quality, interval=a.interval, limit_min=a.limit,
+            on_state=lambda st, tx: print(f"  [{st}] {tx}", flush=True),
+            on_log=lambda t: print(t, flush=True),
+            on_file=lambda p, mb: print(f"  产出 {p}（{mb:.1f} MB）", flush=True))
+        if not wt.start():
+            print("启动失败（已有守播在跑？）")
+            return 1
+        try:
+            while wt.is_alive():
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("收到中断，正在停止（等本场收尾）…")
+            wt.stop()
+            for _ in range(90):
+                if not wt.is_alive():
+                    break
+                time.sleep(1)
+        return 0
 
     if a.record:
         from time import strftime

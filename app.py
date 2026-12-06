@@ -15,6 +15,7 @@ except Exception:
     pass
 
 import core
+import watcher
 
 MODE_LABELS = [
     ("copy", "无损转封装（不重编码，最快，画质零损失）"),
@@ -41,6 +42,7 @@ class App:
         self.rec_worker = None
         self.stop_event_rec = threading.Event()
         self.rec_start = 0.0
+        self.watcher = None
         self.probe_worker = None
         self._probe_room = None          # 最近一次解析结果（供「复制推流地址」用）
         self.dl_worker = None
@@ -667,6 +669,40 @@ class App:
         ttk.Label(trow, text="质量档沿用「视频转码」页的 CQ",
                   style="CardHint.TLabel").pack(side="left")
 
+        # ============ 卡片 4：守播（开播自动录）============
+        c4w = self._card(r)
+        c4w.pack(fill="x", padx=px(10), pady=(0, px(6)))
+        fw = c4w.inner
+        self._section(fw, "守播（开播自动录）",
+                      "挂着不用管：开播自动开录、下播自动收尾，然后继续等下一场。"
+                      "目标用上面填的直播源")
+
+        wrow = tk.Frame(fw, bg=C_CARD)
+        wrow.pack(fill="x", pady=(px(8), 0))
+        self.btn_watch_start = ui.RoundButton(wrow, text="开始守播", kind="accent",
+                                              command=self._start_watch)
+        self.btn_watch_start.pack(side="left")
+        self.btn_watch_stop = ui.RoundButton(wrow, text="停止守播", kind="ghost",
+                                             command=self._stop_watch, state="disabled")
+        self.btn_watch_stop.pack(side="left", padx=px(8))
+        self.lbl_watch = ttk.Label(wrow, text="待命", style="Card.TLabel")
+        self.lbl_watch.pack(side="left", padx=px(14))
+        self.pbar_watch = ttk.Progressbar(wrow, mode="determinate", value=0,
+                                          maximum=100, length=px(170))
+        self.pbar_watch.pack(side="right")
+
+        wopt = tk.Frame(fw, bg=C_CARD)
+        wopt.pack(fill="x", pady=(px(8), 0))
+        ttk.Label(wopt, text="检测间隔", style="Card.TLabel").pack(side="left")
+        self.var_watch_interval = tk.IntVar(value=30)
+        ttk.Spinbox(wopt, from_=10, to=600, increment=5,
+                    textvariable=self.var_watch_interval, width=5).pack(
+            side="left", padx=(px(6), px(4)))
+        ttk.Label(wopt, text="秒　（想少漏开头就调小；抖音号可直接填，不用找链接）",
+                  style="CardHint.TLabel").pack(side="left")
+        ttk.Label(wopt, text="产出存到「保存到」所在目录，按场自动命名",
+                  style="CardHint.TLabel").pack(side="right")
+
         # ============ 操作条 ============
         c4 = self._card(r)
         c4.pack(fill="x", padx=px(10), pady=(0, px(8)))
@@ -955,6 +991,64 @@ class App:
         self.stop_event_rec.set()
         self._qlog("正在停止录制（收尾封装中）…")
 
+    # ---------- 守播 ----------
+
+    def _start_watch(self):
+        if self.watcher and self.watcher.is_alive():
+            return
+        val = self.var_ffmpeg.get().strip()
+        ffmpeg = Path(val) if val and Path(val).is_file() else core.find_ffmpeg(val or None)
+        if not ffmpeg:
+            messagebox.showerror("错误", "未找到 ffmpeg，请到「视频转码」页指定 ffmpeg.exe")
+            return
+        target = self.var_url.get().strip()
+        if not target:
+            messagebox.showinfo("提示", "请先填直播源：抖音号 / 直播间链接 / m3u8 直链")
+            return
+
+        # 保存目录：「保存到」填的是文件就取它的父目录
+        dst_in = self.var_rec_dst.get().strip()
+        if dst_in:
+            p = Path(dst_in)
+            outdir = p.parent if p.suffix else p
+        else:
+            outdir = Path(self.var_outdir.get().strip() or core.app_dir())
+
+        try:
+            interval = max(10, int(self.var_watch_interval.get() or 30))
+        except Exception:
+            interval = 30
+        try:
+            limit_min = max(0, int(self.var_rec_limit.get() or 0))
+        except Exception:
+            limit_min = 0
+
+        quality = self.var_quality.get()
+        self.watcher = watcher.Watcher(
+            target, outdir, ffmpeg, core.find_ffprobe(ffmpeg),
+            quality=None if quality == core.AUTO_QUALITY else quality,
+            interval=interval, limit_min=limit_min,
+            keep_ts=bool(self.var_rec_keep.get()),
+            on_state=lambda st, tx: self.q.put(("watch_state", st, tx)),
+            on_log=lambda t: self._qlog(t),
+            on_file=lambda p, mb: self.q.put(("watch_file", str(p), mb)))
+        self._set_watch_running(True)
+        self.lbl_watch.config(text="启动中…")
+        self._save_cfg()
+        self._qlog(f"==== 守播：{target}｜每 {interval}s 检测一次｜存到 {outdir}")
+        if not self.watcher.start():
+            self._set_watch_running(False)
+            self.lbl_watch.config(text="启动失败（已有守播在跑？）")
+
+    def _stop_watch(self):
+        if self.watcher and self.watcher.is_alive():
+            self.watcher.stop()
+            self.lbl_watch.config(text="正在停止…（等本场收尾）")
+
+    def _set_watch_running(self, running):
+        self.btn_watch_start.config(state="disabled" if running else "normal")
+        self.btn_watch_stop.config(state="normal" if running else "disabled")
+
     def _set_rec_running(self, running):
         self.btn_rec_start.config(state="disabled" if running else "normal")
         self.btn_rec_stop.config(state="normal" if running else "disabled")
@@ -1180,6 +1274,8 @@ class App:
             self.var_rec_tmode.set(c["rec_tmode"])
         if isinstance(c.get("rec_limit"), int) and c["rec_limit"] >= 0:
             self.var_rec_limit.set(c["rec_limit"])
+        if isinstance(c.get("watch_interval"), int) and 10 <= c["watch_interval"] <= 600:
+            self.var_watch_interval.set(c["watch_interval"])
 
     def _mode_changed(self):
         is_copy = self.var_mode.get() == "copy"
@@ -1211,6 +1307,8 @@ class App:
             "rec_transcode": bool(self.var_rec_transcode.get()),
             "rec_tmode": self.var_rec_tmode.get(),
             "rec_limit": int(self.var_rec_limit.get() or 0),
+            # 守播
+            "watch_interval": int(self.var_watch_interval.get() or 30),
             # 曾解析过的主播
             "history": self.history or [],
         })
@@ -1322,6 +1420,21 @@ class App:
                 elif kind == "recdone":
                     self._set_rec_running(False)
                     self.lbl_rec.config(text="已结束")
+                elif kind == "watch_state":
+                    _, st, tx = item
+                    if tx:
+                        self.lbl_watch.config(text=tx)
+                    if st == "stopped":
+                        self._set_watch_running(False)
+                    elif st in ("live", "recording"):
+                        self.pbar_watch.config(mode="indeterminate")
+                        self.pbar_watch.start(12)
+                    elif st in ("watching", "error"):
+                        self.pbar_watch.stop()
+                        self.pbar_watch.config(mode="determinate", value=0)
+                elif kind == "watch_file":
+                    _, path, mb = item
+                    self._log(f"==== 守播产出：{path}（{mb:.1f} MB）====")
                 elif kind == "probe":
                     _, ok, payload = item
                     self.btn_probe.config(state="normal")
@@ -1406,6 +1519,9 @@ class App:
 
     def _on_close(self):
         self.stop_event.set()
+        self.stop_event_rec.set()
+        if self.watcher:
+            self.watcher.stop()
         self._save_cfg()
         self.root.destroy()
 

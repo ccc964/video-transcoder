@@ -154,7 +154,28 @@ def is_douyin_input(text: str) -> bool:
     if s.isdigit() and len(s) >= 6:
         return True
 
+    # 抖音号（如 Gxq_0325 / HAPPY050201）。实测可直接当 web_rid 用，
+    # 要求必须含数字，避免把 "record" 这类普通单词误判成房间号。
+    if (re.fullmatch(r"[A-Za-z0-9_.\-]{4,30}", s)
+            and re.search(r"\d", s)):
+        return True
+
     return False
+
+
+def normalize_room_input(text: str) -> str:
+    """把「看起来像抖音号」的裸输入原样保留，其余交给 _parse_room_id。
+
+    只是为了给界面/命令行提示用，不做真正解析。
+    """
+    s = (text or "").strip()
+    if not s:
+        return ""
+    if s.isdigit() and len(s) >= 6:
+        return s
+    if re.fullmatch(r"[A-Za-z0-9_.\-]{4,30}", s) and re.search(r"\d", s):
+        return s
+    return ""
 
 
 def quality_labels() -> List[str]:

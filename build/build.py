@@ -95,6 +95,8 @@ def main():
            "--hidden-import", "PIL._tkinter_finder",
            # 抖音直播源解析模块（纯标准库，显式声明避免被漏掉）
            "--hidden-import", "douyin",
+           # 守播模块（cli.py 里是延迟导入，显式声明更稳）
+           "--hidden-import", "watcher",
            str(ROOT / "main.py")]
     print(" ".join(cmd))
     try:
