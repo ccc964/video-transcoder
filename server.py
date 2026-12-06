@@ -131,11 +131,24 @@ class Api:
         self.outdir = self.cfg.get("outdir") or str(core.app_dir() / "录制")
         self.quality = self.cfg.get("rec_quality") or core.AUTO_QUALITY
         self.interval = int(self.cfg.get("watch_interval") or 30)
+        self.limit_min = int(self.cfg.get("watch_limit") or 0)
+        self.keep_ts = bool(self.cfg.get("watch_keep_ts"))
         self.transcribe_on = bool(self.cfg.get("transcribe"))
         self._tr = None
         self._tr_state = "off"       # off / loading / ready / failed
         self._tr_error = ""
         self.channels = {}
+        # 转码队列
+        self.tc_files = []
+        self.tc_running = False
+        self.tc_stop_ev = threading.Event()
+        self.tc_prog = {"done": 0, "total": 0, "current": "", "pct": 0, "ok": 0, "fail": 0}
+        self.tc_opts = {
+            "mode": self.cfg.get("tc_mode") or "copy",
+            "format": self.cfg.get("tc_format") or "mp4",
+            "cq": int(self.cfg.get("tc_cq") or 23),
+            "outdir": self.cfg.get("tc_outdir") or "",
+        }
         self._lock = threading.Lock()
         self._win = None
         self._load_channels()
@@ -157,6 +170,8 @@ class Api:
             "outdir": self.outdir,
             "rec_quality": self.quality,
             "watch_interval": self.interval,
+            "watch_limit": self.limit_min,
+            "watch_keep_ts": self.keep_ts,
             "transcribe": self.transcribe_on,
             "whisper_python": self.cfg.get("whisper_python") or "",
             "whisper_model": self.cfg.get("whisper_model") or "",
@@ -218,6 +233,8 @@ class Api:
             "version": short,
             "outdir": self.outdir,
             "interval": self.interval,
+            "limit_min": self.limit_min,
+            "keep_ts": self.keep_ts,
             "quality": self.quality,
             "qualities": list(core.RECORD_QUALITIES),
             "transcribe": self.transcribe_on,
@@ -286,6 +303,8 @@ class Api:
         w = watcher.Watcher(
             ch.input, self.outdir, ff, core.find_ffprobe(ff),
             quality=q, interval=self.interval,
+            limit_min=self.limit_min,
+            keep_ts=self.keep_ts,
             transcriber=(lambda: self._tr
                          if (self.transcribe_on and self._tr_state == "ready" and self._tr)
                          else None),
@@ -362,6 +381,12 @@ class Api:
             "tr_state": self._tr_state,
             "transcript": ([{"t": s, "text": t} for s, t in self._tr.recent(14)]
                            if self._tr else []),
+            "transcode": {
+                "files": list(self.tc_files),
+                "running": self.tc_running,
+                "prog": dict(self.tc_prog),
+                "opts": dict(self.tc_opts),
+            },
         }
 
     # ---------------- 文件操作 ----------------
@@ -413,11 +438,263 @@ class Api:
             return {"ok": False, "error": str(exc)}
         return {"ok": False}
 
+    def install_ffmpeg(self):
+        """「一键下载 ffmpeg」：后台下载到程序目录下的 ffmpeg\\。"""
+        def job():
+            try:
+                ok, msg = core.install_ffmpeg(
+                    on_log=lambda t: self.log.add(t, "muted"),
+                    on_progress=lambda p: None)
+                if ok:
+                    found = core.find_ffmpeg(str(core.app_dir() / "ffmpeg"))
+                    if found:
+                        self.cfg["ffmpeg"] = str(found)
+                        cfg = core.load_config(core.app_dir())
+                        cfg["ffmpeg"] = str(found)
+                        core.save_config(core.app_dir(), cfg)
+                        self.log.add(f"ffmpeg 已就绪：{found}", "ok")
+                    else:
+                        self.log.add(f"下载完成但没找到可执行文件：{msg}", "warn")
+                else:
+                    self.log.add(f"ffmpeg 下载失败：{msg}", "err")
+            except Exception as exc:
+                self.log.add(f"ffmpeg 下载失败：{exc}", "err")
+        threading.Thread(target=job, name="vt-ff-install", daemon=True).start()
+        return {"ok": True}
+
+    # ---------------- 推流地址（转播用） ----------------
+
+    def get_streams(self, cid):
+        """解析该主播当前可用的推流地址，含 flv / hls 各画质。"""
+        ch = self.channels.get(cid)
+        if not ch:
+            return {"ok": False, "error": "主播不存在"}
+        try:
+            room = core.probe_live_room(ch.input, on_log=lambda t: None)
+        except Exception as exc:
+            return {"ok": False, "error": f"解析失败：{exc}"}
+        if not room:
+            return {"ok": False, "error": "不是抖音直播间，没有可复制的推流地址"}
+        if not room.get("live"):
+            return {"ok": False, "error": "该主播当前未开播，没有推流地址"}
+        streams = room.get("streams") or {}
+        rows = []
+        for proto in ("flv", "hls"):
+            table = streams.get(proto) or {}
+            for q, u in table.items():
+                if u:
+                    rows.append({"proto": proto.upper(), "quality": q, "url": u})
+        if not rows:
+            return {"ok": False, "error": "解析到了房间，但没拿到可用地址"}
+        return {"ok": True, "name": room.get("nickname") or ch.name,
+                "title": room.get("title") or "", "streams": rows}
+
+    def copy_text(self, text):
+        """写系统剪贴板。WebView 里 navigator.clipboard 在 file:// 下不可靠。"""
+        text = str(text or "")
+        if not text:
+            return {"ok": False, "error": "空内容"}
+        try:
+            import ctypes
+            from ctypes import wintypes
+            CF_UNICODETEXT = 13
+            GMEM_MOVEABLE = 0x0002
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            # 必须显式声明类型：64 位下默认 int 返回值会把句柄截断，
+            # GlobalLock 拿回 0 进而 memmove 到空指针直接崩
+            k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+            k32.GlobalAlloc.restype = wintypes.HGLOBAL
+            k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+            k32.GlobalLock.restype = wintypes.LPVOID
+            k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+            k32.GlobalUnlock.restype = wintypes.BOOL
+            u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+            u32.SetClipboardData.restype = wintypes.HANDLE
+            u32.OpenClipboard.argtypes = [wintypes.HWND]
+            u32.OpenClipboard.restype = wintypes.BOOL
+
+            if not u32.OpenClipboard(None):
+                return {"ok": False, "error": "剪贴板被其他程序占用"}
+            try:
+                u32.EmptyClipboard()
+                buf = text.encode("utf-16-le") + b"\x00\x00"
+                h = k32.GlobalAlloc(GMEM_MOVEABLE, len(buf))
+                if not h:
+                    return {"ok": False, "error": "内存分配失败"}
+                p = k32.GlobalLock(h)
+                if not p:
+                    return {"ok": False, "error": "锁定内存失败"}
+                ctypes.memmove(p, buf, len(buf))
+                k32.GlobalUnlock(h)
+                if not u32.SetClipboardData(CF_UNICODETEXT, h):
+                    return {"ok": False, "error": "写入剪贴板失败"}
+            finally:
+                u32.CloseClipboard()
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    # ---------------- 批量转码 ----------------
+
+    def tc_pick(self):
+        """系统对话框选视频文件（可多选）。"""
+        import webview
+        try:
+            res = self._win.create_file_dialog(
+                webview.OPEN_DIALOG, allow_multiple=True,
+                file_types=("视频 (*.mp4;*.mkv;*.mov;*.flv;*.ts;*.avi;*.wmv;*.m4v)",
+                            "所有文件 (*.*)"))
+            if not res:
+                return {"ok": False}
+            return self.tc_add(list(res))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def tc_add(self, paths):
+        added = 0
+        for raw in (paths or []):
+            p = Path(str(raw))
+            if not p.is_file():
+                continue
+            if any(f["path"] == str(p) for f in self.tc_files):
+                continue
+            try:
+                size = p.stat().st_size
+            except Exception:
+                size = 0
+            self.tc_files.append({"path": str(p), "name": p.name, "size": size})
+            added += 1
+        return {"ok": True, "added": added, "count": len(self.tc_files)}
+
+    def tc_remove(self, idx):
+        try:
+            i = int(idx)
+            if 0 <= i < len(self.tc_files):
+                self.tc_files.pop(i)
+            return {"ok": True, "count": len(self.tc_files)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def tc_clear(self):
+        if self.tc_running:
+            return {"ok": False, "error": "正在转码，先停止"}
+        self.tc_files.clear()
+        return {"ok": True}
+
+    def tc_set(self, key, value):
+        if key in ("mode", "format"):
+            self.tc_opts[key] = str(value)
+        elif key == "cq":
+            self.tc_opts["cq"] = max(16, min(32, int(value)))
+        elif key == "outdir":
+            self.tc_opts["outdir"] = str(value or "")
+        else:
+            return {"ok": False}
+        self._save_tc()
+        return {"ok": True}
+
+    def tc_pick_outdir(self):
+        import webview
+        try:
+            res = self._win.create_file_dialog(webview.FOLDER_DIALOG)
+            if res:
+                self.tc_opts["outdir"] = str(res[0])
+                self._save_tc()
+                return {"ok": True, "path": self.tc_opts["outdir"]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": False}
+
+    def _save_tc(self):
+        cfg = core.load_config(core.app_dir())
+        cfg["tc_mode"] = self.tc_opts.get("mode", "copy")
+        cfg["tc_format"] = self.tc_opts.get("format", "mp4")
+        cfg["tc_cq"] = self.tc_opts.get("cq", 23)
+        cfg["tc_outdir"] = self.tc_opts.get("outdir", "")
+        core.save_config(core.app_dir(), cfg)
+        return {"ok": True}
+
+    def tc_start(self):
+        if self.tc_running:
+            return {"ok": False, "error": "正在转码中"}
+        if not self.tc_files:
+            return {"ok": False, "error": "先添加要转的文件"}
+        ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
+        if not ff:
+            return {"ok": False, "error": "未找到 ffmpeg"}
+        self.tc_running = True
+        self.tc_stop_ev = threading.Event()
+        self.tc_prog = {"done": 0, "total": len(self.tc_files),
+                        "current": "", "pct": 0, "ok": 0, "fail": 0}
+        threading.Thread(target=self._tc_run, args=(ff,), daemon=True).start()
+        self.log.add(f"开始转码，共 {len(self.tc_files)} 个文件", "ok")
+        return {"ok": True}
+
+    def tc_stop(self):
+        if not self.tc_running:
+            return {"ok": False, "error": "没有在转码"}
+        self.tc_stop_ev.set()
+        self.log.add("已请求停止转码（等当前文件收尾）", "warn")
+        return {"ok": True}
+
+    def _tc_run(self, ff):
+        fp = core.find_ffprobe(ff)
+        mode = self.tc_opts.get("mode", "copy")
+        fmt = self.tc_opts.get("format", "mp4")
+        cq = int(self.tc_opts.get("cq", 23))
+        outdir = (self.tc_opts.get("outdir") or "").strip()
+        nvh = core.has_encoder(ff, "h264_nvenc")
+        nv5 = core.has_encoder(ff, "hevc_nvenc")
+        items = list(self.tc_files)
+        self.tc_prog["total"] = len(items)
+        self.tc_prog["done"] = 0
+
+        for item in items:
+            if self.tc_stop_ev.is_set():
+                break
+            src = Path(item["path"])
+            self.tc_prog["current"] = src.name
+            self.tc_prog["pct"] = 0
+            self.log.add(f"转码中：{src.name}", "info")
+            try:
+                base = Path(outdir) if outdir else src.parent
+                base.mkdir(parents=True, exist_ok=True)
+                dst = core.unique_dst(base / f"{src.stem}.{fmt}")
+                dur = core.media_duration(fp, src) if fp else 0
+                args, _lossless = core.build_command(mode, cq, src, dst, nvh, nv5)
+                ok, msg = core.run_ffmpeg(
+                    ff, args, duration=dur or None,
+                    on_progress=lambda p: self.tc_prog.__setitem__("pct", int(p * 100)),
+                    on_log=lambda t: None,
+                    stop_event=self.tc_stop_ev)
+                if ok and dst.is_file():
+                    self.tc_prog["ok"] += 1
+                    self.log.add(f"完成：{dst.name}（{dst.stat().st_size / 1048576:.1f} MB）", "ok")
+                else:
+                    self.tc_prog["fail"] += 1
+                    self.log.add(f"失败：{src.name} — {msg}", "err")
+            except Exception as exc:
+                self.tc_prog["fail"] += 1
+                self.log.add(f"失败：{src.name} — {exc}", "err")
+            self.tc_prog["done"] += 1
+            self.tc_prog["pct"] = 100
+
+        self.tc_prog["current"] = ""
+        self.tc_running = False
+        self.log.add("转码任务结束"
+                     f"（成功 {self.tc_prog['ok']}，失败 {self.tc_prog['fail']}）",
+                     "ok" if not self.tc_prog["fail"] else "warn")
+
     # ---------------- 设置 ----------------
 
     def set_option(self, key, value):
         if key == "interval":
             self.interval = max(10, min(600, int(value)))
+        elif key == "limit_min":
+            self.limit_min = max(0, min(1440, int(value)))
+        elif key == "keep_ts":
+            self.keep_ts = bool(value)
         elif key == "transcribe":
             self.transcribe_on = bool(value)
             if self.transcribe_on:

@@ -5,8 +5,10 @@
 const S = {
   data: null,          // 最近一次 state()
   selected: null,      // 当前选中的主播 id
+  view: 'channel',     // channel（主播面板） | transcode（批量转码）
   logOpen: false,
   busy: false,
+  env: null,           // 最近一次 env()
 };
 
 const $ = (id) => document.getElementById(id);
@@ -79,7 +81,7 @@ function renderSidebar(list) {
       </div>`;
   }).join('');
   box.querySelectorAll('.channel').forEach((el) => {
-    el.onclick = () => { S.selected = el.dataset.id; render(S.data); };
+    el.onclick = () => { S.selected = el.dataset.id; S.view = 'channel'; render(S.data); };
   });
 }
 
@@ -106,10 +108,27 @@ function renderSideFoot(disk) {
     </div>`;
 }
 
-function renderTopbar(ch) {
+function renderTopbar(ch, view) {
   const bar = $('topbar');
+  const setBtn = `
+      <button class="icon-btn" id="btnSet" title="设置">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.4"/>
+          <path d="M8 1.6v1.8M8 12.6v1.8M14.4 8h-1.8M3.4 8H1.6M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3M12.5 12.5l-1.3-1.3M4.8 4.8 3.5 3.5"
+                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>`;
+  if (view === 'transcode') {
+    bar.innerHTML = `
+      <div class="topbar-left"><h1>批量转码</h1></div>
+      <div class="topbar-right">${setBtn}</div>`;
+    $('btnSet').onclick = openSettings;
+    return;
+  }
   if (!ch) {
-    bar.innerHTML = `<div class="topbar-left"><h1>直播录制台</h1></div>`;
+    bar.innerHTML = `
+      <div class="topbar-left"><h1>直播录制台</h1></div>
+      <div class="topbar-right">${setBtn}</div>`;
+    $('btnSet').onclick = openSettings;
     return;
   }
   const live = ['recording', 'live'].includes(ch.state);
@@ -119,19 +138,22 @@ function renderTopbar(ch) {
       ${live ? '<span class="tag tag-live">抖音直播</span>' : ''}
     </div>
     <div class="topbar-right">
+      <button class="icon-btn" id="btnStream" title="复制推流地址（转播用）">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <path d="M6.2 9.8a2.8 2.8 0 0 0 4 0l2-2a2.8 2.8 0 0 0-4-4l-1 1"
+                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+          <path d="M9.8 6.2a2.8 2.8 0 0 0-4 0l-2 2a2.8 2.8 0 0 0 4 4l1-1"
+                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+      </button>
       <button class="icon-btn" id="btnDir" title="打开保存目录">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
           <path d="M1.8 4.2h4.1l1.3 1.6h7v6.4a1 1 0 0 1-1 1H1.8a1 1 0 0 1-1-1V4.2Z"
                 stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
       </button>
-      <button class="icon-btn" id="btnSet" title="设置">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M8 1.6v1.8M8 12.6v1.8M14.4 8h-1.8M3.4 8H1.6M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3M12.5 12.5l-1.3-1.3M4.8 4.8 3.5 3.5"
-                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-      </button>
+      ${setBtn}
     </div>`;
   $('btnDir').onclick = () => api('open_outdir');
+  $('btnStream').onclick = () => openStreams(ch.id);
   $('btnSet').onclick = openSettings;
 }
 
@@ -296,8 +318,13 @@ function render(data) {
   const ch = list.find((c) => c.id === S.selected);
   renderSidebar(list);
   renderSideFoot(data.disk || {});
-  renderTopbar(ch);
-  renderMain(ch);
+  if (S.view === 'transcode') {
+    renderTopbar(null, 'transcode');
+    renderTranscode(data.transcode || {});
+  } else {
+    renderTopbar(ch);
+    renderMain(ch);
+  }
   renderLogs(data.logs || []);
 }
 
@@ -306,6 +333,133 @@ async function poll() {
     const data = await window.pywebview.api.state();
     render(data);
   } catch (e) { /* 窗口还没就绪 */ }
+}
+
+/* ---------------- 批量转码视图 ---------------- */
+
+const MODES = [
+  ['copy', '无损转封装', '只换容器，不重编码，最快'],
+  ['h264', 'H.264 重编码', '兼容性最好'],
+  ['h265', 'H.265 重编码', '体积更小，老设备可能不支持'],
+];
+
+function renderTranscode(tc) {
+  const box = $('scroll');
+  const files = tc.files || [];
+  const prog = tc.prog || { pct: 0, done: 0, total: 0, current: '' };
+  const opts = tc.opts || {};
+  const running = !!tc.running;
+  const mode = opts.mode || 'copy';
+  const fmt = opts.format || 'mp4';
+
+  const modeCards = MODES.map(([k, name, hint]) => `
+    <button class="mode-card${k === mode ? ' is-on' : ''}" data-mode="${k}"
+            ${running ? 'disabled' : ''}>
+      <span class="mode-name">${name}</span>
+      <span class="mode-hint">${hint}</span>
+    </button>`).join('');
+
+  const fileRows = files.length ? files.map((f, i) => `
+    <div class="file-row">
+      <div class="file-icon">${esc((f.name.split('.').pop() || '?').toUpperCase().slice(0, 4))}</div>
+      <div class="file-main">
+        <div class="file-name">${esc(f.name)}</div>
+        <div class="file-sub">${fmtSize(f.size)}</div>
+      </div>
+      ${running ? '' : `<button class="row-btn tc-del" data-i="${i}">移除</button>`}
+    </div>`).join('')
+    : `<div class="empty-block">还没有文件，点下面「添加文件」</div>`;
+
+  const progLine = running || prog.total
+    ? `<div class="tc-prog">
+         <div class="tc-prog-bar"><span style="width:${prog.pct || 0}%"></span></div>
+         <div class="tc-prog-text">
+           ${running
+             ? `正在转：${esc(prog.current || '')} · ${prog.done}/${prog.total} · ${prog.pct || 0}%`
+             : `上次完成 ${prog.done}/${prog.total}（成功 ${prog.ok || 0}，失败 ${prog.fail || 0}）`}
+         </div>
+       </div>`
+    : '';
+
+  box.innerHTML = `
+    <section class="panel">
+      <div class="panel-head"><h2>转码方式</h2></div>
+      <div class="mode-grid">${modeCards}</div>
+      <div class="tc-opts">
+        <label class="tc-opt">
+          <span>输出格式</span>
+          <select id="tcFmt" ${running ? 'disabled' : ''}>
+            ${['mp4', 'mkv', 'mov'].map((f) =>
+              `<option value="${f}"${f === fmt ? ' selected' : ''}>${f}</option>`).join('')}
+          </select>
+        </label>
+        <label class="tc-opt">
+          <span>画质 CQ</span>
+          <input id="tcCq" type="number" min="16" max="32" value="${opts.cq || 23}"
+                 ${running || mode === 'copy' ? 'disabled' : ''}>
+        </label>
+        <div class="tc-opt tc-opt-wide">
+          <span>输出目录</span>
+          <div class="set-line">
+            <input class="modal-input" id="tcOutdir" readonly
+                   value="${esc(opts.outdir || '')}" placeholder="留空 = 与源文件同目录">
+            <button class="btn btn-ghost" id="tcPick" ${running ? 'disabled' : ''}>选择…</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>文件队列${files.length ? ` · ${files.length} 个` : ''}</h2>
+        ${running ? '' : '<button class="link-btn" id="tcClear">清空</button>'}
+      </div>
+      <div class="file-list">${fileRows}</div>
+      ${running ? '' : `<div class="panel-foot">
+        <button class="link-btn" id="tcAdd">+ 添加文件</button>
+        <span></span>
+      </div>`}
+    </section>
+
+    ${progLine}
+
+    <div class="tc-actions">
+      ${running
+        ? '<button class="btn btn-danger" id="tcStop">停止转码</button>'
+        : `<button class="btn btn-primary" id="tcStart" ${files.length ? '' : 'disabled'}>开始转码</button>`}
+    </div>`;
+
+  // ---- 绑定 ----
+  box.querySelectorAll('.mode-card').forEach((b) => {
+    b.onclick = async () => {
+      await api('tc_set', 'mode', b.dataset.mode);
+      if (b.dataset.mode === 'copy') await api('tc_set', 'cq', opts.cq || 23);
+    };
+  });
+  const elFmt = $('tcFmt');
+  if (elFmt) elFmt.onchange = () => api('tc_set', 'format', elFmt.value);
+  const elCq = $('tcCq');
+  if (elCq) elCq.onchange = () => api('tc_set', 'cq', parseInt(elCq.value, 10) || 23);
+  const elPick = $('tcPick');
+  if (elPick) elPick.onclick = async () => {
+    const r = await api('tc_pick_outdir');
+    if (r && r.ok) await poll();
+  };
+  const elAdd = $('tcAdd');
+  if (elAdd) elAdd.onclick = async () => { await api('tc_pick'); await poll(); };
+  const elClear = $('tcClear');
+  if (elClear) elClear.onclick = async () => { await api('tc_clear'); await poll(); };
+  box.querySelectorAll('.tc-del').forEach((b) => {
+    b.onclick = async () => { await api('tc_remove', b.dataset.i); await poll(); };
+  });
+  const elStart = $('tcStart');
+  if (elStart) elStart.onclick = async () => {
+    const r = await api('tc_start');
+    if (r && !r.ok && r.error) alert(r.error);
+    await poll();
+  };
+  const elStop = $('tcStop');
+  if (elStop) elStop.onclick = async () => { await api('tc_stop'); await poll(); };
 }
 
 /* ---------------- 动作 ---------------- */
@@ -338,10 +492,28 @@ function closeModal() { $('mask').classList.remove('is-open'); }
 
 async function openSettings() {
   const env = await window.pywebview.api.env();
+  S.env = env;
   $('setOutdir').value = env.outdir || '';
+  $('setQuality').innerHTML = (env.qualities || [])
+    .map((q) => `<option${q === env.quality ? ' selected' : ''}>${esc(q)}</option>`).join('');
+  $('setLimit').value = env.limit_min ?? 0;
   $('setInterval').value = env.interval || 30;
+  $('setKeepTs').checked = !!env.keep_ts;
   $('setTr').checked = !!env.transcribe;
+  $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
+  updateTrState();
   $('setMask').classList.add('is-open');
+}
+
+function updateTrState() {
+  const st = S.data?.tr_state || 'off';
+  const el = $('setTrState');
+  if (!el) return;
+  el.textContent = st === 'ready'
+    ? '引擎已就绪（本机 Whisper，不联网）'
+    : st === 'loading' ? '模型加载中，首次约 10 秒…'
+      : st === 'failed' ? '引擎不可用，详见执行日志'
+        : '转写稿会和视频同目录、同文件名（.txt）';
 }
 
 function closeSettings() { $('setMask').classList.remove('is-open'); }
@@ -349,8 +521,51 @@ function closeSettings() { $('setMask').classList.remove('is-open'); }
 async function applySettings() {
   const iv = parseInt($('setInterval').value, 10);
   if (iv >= 10 && iv <= 600) await api('set_option', 'interval', iv);
+  const lim = parseInt($('setLimit').value, 10);
+  if (!isNaN(lim) && lim >= 0) await api('set_option', 'limit_min', lim);
+  await api('set_option', 'keep_ts', $('setKeepTs').checked);
+  const q = $('setQuality').value;
+  if (q) await api('set_option', 'quality', q);
   await api('set_option', 'transcribe', $('setTr').checked);
   await poll();
+}
+
+/* ---------------- 推流地址 ---------------- */
+
+async function openStreams(cid) {
+  const list = $('streamList');
+  list.innerHTML = '<div class="empty-block">正在解析推流地址…</div>';
+  $('streamMask').classList.add('is-open');
+  const r = await api('get_streams', cid);
+  if (!r || !r.ok) {
+    list.innerHTML = `<div class="empty-block">${esc((r && r.error) || '获取失败')}</div>`;
+    return;
+  }
+  $('streamHint').textContent =
+    `${r.name}${r.title ? ' · ' + r.title : ''} —— 点任意一条复制`;
+  list.innerHTML = r.streams.map((s) => `
+    <div class="stream-row" data-url="${esc(s.url)}">
+      <span class="stream-proto">${esc(s.proto)}</span>
+      <div class="stream-main">
+        <div class="stream-q">${esc(s.quality)}</div>
+        <div class="stream-url">${esc(s.url)}</div>
+      </div>
+      <button class="row-btn">复制</button>
+    </div>`).join('');
+  list.querySelectorAll('.stream-row').forEach((row) => {
+    row.onclick = async () => {
+      const res = await window.pywebview.api.copy_text(row.dataset.url);
+      const b = row.querySelector('.row-btn');
+      if (res && res.ok) {
+        b.textContent = '已复制';
+        b.classList.add('is-copied');
+        setTimeout(() => { b.textContent = '复制'; b.classList.remove('is-copied'); }, 1400);
+      } else {
+        b.textContent = '失败';
+        setTimeout(() => { b.textContent = '复制'; }, 1400);
+      }
+    };
+  });
 }
 
 async function submitModal() {
@@ -374,6 +589,11 @@ async function submitModal() {
 
 function bind() {
   $('btnAdd').onclick = openModal;
+  $('navTranscode').onclick = () => {
+    S.view = S.view === 'transcode' ? 'channel' : 'transcode';
+    $('navTranscode').classList.toggle('is-on', S.view === 'transcode');
+    render(S.data);
+  };
   $('modalCancel').onclick = closeModal;
   $('modalOk').onclick = submitModal;
   $('modalInput').onkeydown = (e) => { if (e.key === 'Enter') submitModal(); };
@@ -383,8 +603,23 @@ function bind() {
     const r = await api('pick_outdir');
     if (r && r.ok) $('setOutdir').value = r.path;
   };
+  $('setInstall').onclick = async () => {
+    $('setInstall').textContent = '下载中…';
+    $('setInstall').disabled = true;
+    await window.pywebview.api.install_ffmpeg();
+    $('setInstall').textContent = '一键下载';
+    $('setInstall').disabled = false;
+    const env = await window.pywebview.api.env();
+    $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
+  };
   $('setMask').onclick = (e) => { if (e.target === $('setMask')) closeSettings(); };
-  $('setTr').onchange = () => api('set_option', 'transcribe', $('setTr').checked);
+  $('setTr').onchange = () => {
+    api('set_option', 'transcribe', $('setTr').checked);
+  };
+  $('streamClose').onclick = () => $('streamMask').classList.remove('is-open');
+  $('streamMask').onclick = (e) => {
+    if (e.target === $('streamMask')) $('streamMask').classList.remove('is-open');
+  };
   $('logToggle').onclick = () => {
     S.logOpen = !S.logOpen;
     $('logPanel').classList.toggle('is-open', S.logOpen);
