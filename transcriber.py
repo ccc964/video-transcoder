@@ -14,6 +14,7 @@
 对外只有三件事：start() / feed(path) / stop()，其余全在后台线程里。
 """
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -97,7 +98,18 @@ def find_whisper_model(configured=None):
 # ---------------------------------------------------------------------------
 
 # 一键搭建的目标位置（sensevoice 装这里）
-SV_DIR = APP / "engine" / "sensevoice"
+# 源码运行时在项目下；打包成 exe 后 exe 可能在桌面等只读位置，
+# 所以还要看 %LOCALAPPDATA%
+def _sensevoice_dirs():
+    cands = [APP / "engine" / "sensevoice"]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        cands.append(Path(local) / "LiveRec" / "engine" / "sensevoice")
+    home = Path.home()
+    cands.append(home / ".live-rec" / "engine" / "sensevoice")
+    return cands
+
+
 # 本机已有的 qwen3 环境
 QWEN_DIRS = [r"D:\workbuddy\qwen-asr",
              str(HOME / ".workbuddy" / "qwen-asr")]
@@ -112,26 +124,27 @@ def probe_engines():
     out = []
 
     # ---- SenseVoice：最轻，纯 CPU ----
-    py = SV_DIR / "venv" / "Scripts" / "python.exe"
-    model = SV_DIR / "models" / "model.int8.onnx"
-    tokens = SV_DIR / "models" / "tokens.txt"
-    ok = py.is_file() and model.is_file() and tokens.is_file()
+    py = model = tokens = None
     reason = ""
-    if not ok:
-        if not py.is_file():
-            reason = "没装环境"
-        elif not model.is_file():
-            reason = "缺模型"
-        else:
-            reason = "缺 tokens.txt"
+    for base in _sensevoice_dirs():
+        p = base / "venv" / "Scripts" / "python.exe"
+        m = base / "models" / "model.int8.onnx"
+        t = base / "models" / "tokens.txt"
+        if p.is_file() and m.is_file() and t.is_file():
+            py, model, tokens = p, m, t
+            break
+    if py is None:
+        reason = "还没搭建（点设置里的「一键搭建」）"
     elif not _has_pkg(py, "sherpa_onnx"):
-        ok, reason = False, "环境里没有 sherpa_onnx"
+        reason = "环境里没有 sherpa_onnx"
     out.append({
         "id": "sensevoice", "label": "SenseVoice（CPU · 最快）",
-        "ok": ok, "reason": reason,
-        "python": str(py), "model": str(model), "tokens": str(tokens),
+        "ok": py is not None and not reason,
+        "reason": reason,
+        "python": str(py or ""), "model": str(model or ""),
+        "tokens": str(tokens or ""),
         "engine_dir": "", "device": "", "compute": "", "threads": 4,
-        "note": "239 MB · 纯 CPU 55× 实时" if ok else "",
+        "note": "239 MB · 纯 CPU 55× 实时" if py is not None and not reason else "",
     })
 
     # ---- Qwen3-ASR：精度最高，要 GPU ----

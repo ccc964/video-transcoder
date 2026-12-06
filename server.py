@@ -20,6 +20,7 @@ from pathlib import Path
 
 import core
 import douyin
+import installer
 import transcriber
 import watcher
 
@@ -139,6 +140,8 @@ class Api:
         self._tr_error = ""
         self._engine_id = ""         # 当前实际用的引擎
         self.channels = {}
+        self.installer = installer.Installer(
+            on_log=lambda t: self.log.add(t, "info"))
         # 转码队列
         self.tc_files = []
         self.tc_running = False
@@ -215,6 +218,17 @@ class Api:
                 "error": self._tr_error,
                 "load_sec": getattr(self._tr, "load_sec", 0) if self._tr else 0,
                 "last_ms": getattr(self._tr, "last_ms", 0) if self._tr else 0}
+
+    def install_engine(self, engine="sensevoice"):
+        """一键搭建：把识别引擎装到本机。"""
+        if engine != "sensevoice":
+            return {"ok": False, "error": "该引擎暂不支持一键搭建"}
+        r = self.installer.start("sensevoice")
+        self.log.add("开始一键搭建 SenseVoice 识别引擎…", "ok")
+        return r
+
+    def install_status(self):
+        return self.installer.status()
 
     def set_engine(self, engine_id):
         """切换引擎：停旧的、起新的。"""
@@ -419,6 +433,7 @@ class Api:
                 "prog": dict(self.tc_prog),
                 "opts": dict(self.tc_opts),
             },
+            "install": self.installer.status(),
         }
 
     # ---------------- 文件操作 ----------------

@@ -10,6 +10,7 @@ const S = {
   busy: false,
   env: null,           // 最近一次 env()
   engines: null,       // 最近一次引擎探测结果
+  installing: false,   // 一键搭建进行中
 };
 
 const $ = (id) => document.getElementById(id);
@@ -340,6 +341,7 @@ function render(data) {
     renderMain(ch);
   }
   renderLogs(data.logs || []);
+  updateInstallUI(data.install || {});
 }
 
 async function poll() {
@@ -532,7 +534,7 @@ async function loadEngines() {
       ${e.ok ? '' : ' disabled'}>${esc(e.label)}${e.ok ? '' : '（未安装）'}</option>`
   ).join('');
 
-  // 每个引擎一行：状态点 + 说明，能用的才可选
+  // 每个引擎一行：状态点 + 说明；没装的给个「一键搭建」按钮
   $('engineList').innerHTML = rows.map((e) => `
     <div class="engine-row${e.ok ? '' : ' is-off'}">
       <i class="dot ${e.ok ? 'dot-ok' : 'dot-off'}"></i>
@@ -540,9 +542,50 @@ async function loadEngines() {
         <div class="engine-name">${esc(e.label)}</div>
         <div class="engine-note">${esc(e.ok ? (e.note || '可用') : (e.reason || '未安装'))}</div>
       </div>
+      ${e.ok ? '' : `<button class="engine-install" data-e="${esc(e.id)}">一键搭建</button>`}
     </div>`).join('');
+  $('engineList').querySelectorAll('.engine-install').forEach((b) => {
+    b.onclick = () => installEngine(b.dataset.e);
+  });
 
   updateTrState();
+}
+
+async function installEngine(id) {
+  const r = await api('install_engine', id);
+  if (r && !r.ok) {
+    $('installText').textContent = r.error || '无法开始搭建';
+    $('installBox').classList.add('is-open');
+    return;
+  }
+  $('installBox').classList.add('is-open');
+  $('installText').textContent = '正在准备…';
+  S.installing = true;
+}
+
+function updateInstallUI(inst) {
+  const box = $('installBox');
+  if (!box || !inst) return;
+  if (inst.state === 'idle') {
+    if (!S.installing) box.classList.remove('is-open');
+    return;
+  }
+  box.classList.add('is-open');
+  const pct = inst.pct || 0;
+  $('installBar').style.width = pct + '%';
+  $('installPct').textContent = pct + '%';
+  if (inst.state === 'failed') {
+    $('installText').textContent = '搭建失败：' + (inst.error || '未知原因');
+    S.installing = false;
+  } else if (inst.state === 'done') {
+    $('installText').textContent = '搭建完成，可以直接使用';
+    if (S.installing) {
+      S.installing = false;
+      loadEngines();
+    }
+  } else {
+    $('installText').textContent = inst.step || '正在搭建…';
+  }
 }
 
 function updateTrState() {
