@@ -94,6 +94,18 @@ function renderSidebar(list) {
   }).join('');
   box.querySelectorAll('.channel').forEach((el) => {
     el.onclick = () => { S.selected = el.dataset.id; S.view = 'channel'; render(S.data); };
+    // 右键：弹菜单。不走整树重渲染，只改高亮，避免菜单打开时列表闪一下
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = el.dataset.id;
+      const nameEl = el.querySelector('.ch-name');
+      box.querySelectorAll('.channel').forEach((x) => {
+        x.classList.toggle('is-active', x.dataset.id === id);
+      });
+      S.selected = id;
+      openCtxMenu(id, nameEl ? nameEl.textContent : '', e.clientX, e.clientY);
+    };
   });
 }
 
@@ -862,6 +874,99 @@ async function libProcess(paths, mode) {
   if (r && !r.ok) alert(r.error || '操作失败');
 }
 
+/* ---------------- 主播右键菜单 ---------------- */
+
+const CTX = { cid: null, name: '', x: 0, y: 0 };
+
+function placeCtx() {
+  const m = $('ctxMenu');
+  if (!m || m.hidden) return;
+  const r = m.getBoundingClientRect();
+  let left = CTX.x;
+  let top = CTX.y;
+  if (left + r.width > window.innerWidth - 8) {
+    left = Math.max(8, CTX.x - r.width);
+  }
+  if (top + r.height > window.innerHeight - 8) {
+    top = Math.max(8, window.innerHeight - r.height - 8);
+  }
+  m.style.left = left + 'px';
+  m.style.top = top + 'px';
+}
+
+function openCtxMenu(cid, name, x, y) {
+  CTX.cid = cid;
+  CTX.name = name;
+  CTX.x = x;
+  CTX.y = y;
+  const m = $('ctxMenu');
+  m.innerHTML = `
+    <div class="ctx-head">${esc(name)}</div>
+    <button class="ctx-item is-danger" data-a="remove">
+      <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
+        <path d="M2.4 3.9h8.2M5.2 3.9V2.8h2.6v1.1M3.6 3.9l.5 6.4h4.8l.5-6.4"
+              stroke="currentColor" stroke-width="1.2" stroke-linecap="round"
+              stroke-linejoin="round"/></svg>
+      移除主播
+    </button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" data-a="stream">复制推流地址</button>
+    <button class="ctx-item" data-a="dir">打开录制目录</button>`;
+  m.hidden = false;
+  placeCtx();
+  m.querySelectorAll('.ctx-item').forEach((b) => {
+    b.onclick = () => ctxAction(b.dataset.a);
+  });
+}
+
+/* 删主播要二次确认：直接把菜单切成确认态，不用另开弹窗 */
+function ctxConfirmRemove() {
+  const m = $('ctxMenu');
+  m.innerHTML = `
+    <div class="ctx-head">移除「${esc(CTX.name)}」？</div>
+    <div class="ctx-note">会停止守播并从列表里移除，
+      <b>已经录好的视频不会被删</b>。</div>
+    <div class="ctx-actions">
+      <button class="ctx-btn" data-a="cancel">取消</button>
+      <button class="ctx-btn is-danger" data-a="confirm">移除</button>
+    </div>`;
+  placeCtx();
+  m.querySelector('[data-a="cancel"]').onclick = closeCtxMenu;
+  m.querySelector('[data-a="confirm"]').onclick = async () => {
+    const cid = CTX.cid;
+    closeCtxMenu();
+    const r = await api('remove_channel', cid);
+    if (r && !r.ok) {
+      alert(r.error || '移除失败');
+      return;
+    }
+    if (S.selected === cid) S.selected = null;
+    await poll();
+  };
+}
+
+async function ctxAction(a) {
+  const cid = CTX.cid;
+  if (a === 'remove') {
+    ctxConfirmRemove();
+    return;
+  }
+  closeCtxMenu();
+  if (a === 'stream') {
+    openStreams(cid);
+  } else if (a === 'dir') {
+    await api('open_outdir');
+  }
+}
+
+function closeCtxMenu() {
+  const m = $('ctxMenu');
+  if (!m) return;
+  m.hidden = true;
+  m.innerHTML = '';
+  CTX.cid = null;
+}
+
 /* ---------------- 动作 ---------------- */
 
 async function api(fn, ...args) {
@@ -1129,6 +1234,18 @@ function bind() {
     $('logCaret').style.transform = S.logOpen ? 'rotate(180deg)' : '';
     renderLogs(S.data?.logs || []);
   };
+
+  // ---- 右键菜单的关闭条件 ----
+  document.addEventListener('mousedown', (e) => {
+    const m = $('ctxMenu');
+    if (m && !m.hidden && !m.contains(e.target)) closeCtxMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeCtxMenu();
+  });
+  window.addEventListener('resize', closeCtxMenu);
+  window.addEventListener('blur', closeCtxMenu);
+  $('channels').addEventListener('scroll', closeCtxMenu);
 }
 
 window.addEventListener('pywebviewready', async () => {

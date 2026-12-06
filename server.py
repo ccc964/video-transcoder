@@ -478,14 +478,20 @@ class Api:
     def remove_channel(self, cid):
         ch = self.channels.get(cid)
         if not ch:
-            return {"ok": False}
+            return {"ok": False, "error": "主播不存在"}
         if ch.watcher and ch.watcher.is_alive():
             ch.watcher.stop()
         with self._lock:
             self.channels.pop(cid, None)
+        # 头像缓存跟着一起清，别留孤儿文件
+        if ch.avatar:
+            try:
+                (core.avatar_dir() / ch.avatar).unlink(missing_ok=True)
+            except Exception:
+                pass
         self._save()
         self.log.add(f"已移除主播：{ch.name}", "warn")
-        return {"ok": True}
+        return {"ok": True, "name": ch.name}
 
     def start(self, cid):
         ch = self.channels.get(cid)

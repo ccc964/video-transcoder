@@ -143,7 +143,15 @@ class Session:
                 "clickCount": 1, "buttons": 1 if kind == "mousePressed" else 0})
         time.sleep(0.25)
 
-    def click_sel(self, selector):
+    def right_click(self, x, y):
+        """真实右键。"""
+        for kind in ("mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", {
+                "type": kind, "x": x, "y": y, "button": "right",
+                "clickCount": 1, "buttons": 2 if kind == "mousePressed" else 0})
+        time.sleep(0.35)
+
+    def click_sel(self, selector, button="left"):
         """点某个元素的中心（真实鼠标事件）。"""
         box = self.js(f"""(() => {{
           const el = document.querySelector({json.dumps(selector)});
@@ -153,7 +161,10 @@ class Session:
         }})()""")
         if not box:
             raise RuntimeError(f"找不到元素：{selector}")
-        self.mouse_click(box["x"], box["y"])
+        if button == "right":
+            self.right_click(box["x"], box["y"])
+        else:
+            self.mouse_click(box["x"], box["y"])
         return box
 
     def shot(self, path, clip=None, scale=1):
