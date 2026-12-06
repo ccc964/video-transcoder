@@ -18,6 +18,9 @@ ffmpeg/
 ffmpeg_dl/
 *.log
 config.json
+
+# ---- 转写引擎环境（venv + 模型，体积大，运行时安装）----
+engine/
 vt_config.json
 .lasterr
 

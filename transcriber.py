@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""实时转写：驱动一个常驻 whisper worker，把录制的音频分段变成文字。
+"""实时转写：驱动常驻 ASR worker，把录音频分段变成文字。
 
-为什么要有这一层：
-1. faster-whisper 及其模型体积大（GB 级），不适合打进 exe —— 所以外挂
-   本机已有的 whisper 环境（用户自建的那个 D:\\workbuddy\\whisper）。
-2. 模型加载一次要十几秒，必须常驻，不能每段重新起进程。
-3. 录制端只管切音频（core.build_audio_command），这里只负责喂文件和收结果。
+三种引擎，按机器能力选（详见 probe_engines）：
+- sensevoice：239MB，纯 CPU 跑 55 倍实时，没有显卡也能用
+- qwen3     ：4.7GB，需要 GPU，中文专名最准（易武弯弓/汤感 这类不会错）
+- whisper   ：3GB，GPU 或 CPU 都能跑，中文专名偏弱
+
+为什么外挂而不打包：
+1. 模型都是 GB 级，塞进 exe 会让体积从 13MB 涨到几 GB
+2. 模型加载一次要十几秒，必须常驻进程，不能每段重起
+3. 各引擎依赖互相冲突（torch / ctranslate2 / onnxruntime），必须各自独立 venv
 
 对外只有三件事：start() / feed(path) / stop()，其余全在后台线程里。
 """
@@ -19,31 +23,57 @@ from pathlib import Path
 
 import core
 
-WORKER = Path(__file__).parent / "tools" / "whisper_worker.py"
+APP = Path(__file__).parent
+WORKER = APP / "tools" / "asr_worker.py"
+HOME = Path.home()
+
+
+
+def _site_packages(py):
+    """从 python.exe 推出 venv 的 site-packages 目录。"""
+    p = Path(py)
+    root = p.parent.parent          # .../venv/Scripts/python.exe → .../venv
+    for sub in ("Lib/site-packages", "lib/site-packages"):
+        d = root / sub
+        if d.is_dir():
+            return d
+    return None
+
+
+def _has_pkg(py, pkg):
+    """只看包在不在，不真的 import。
+
+    真的 import qwen_asr 会把 torch 拖起来，要十几秒 —— 探测三个引擎
+    就要半分钟，界面会以为卡死。文件存在就够了，跑不起来 worker 会报错。
+    """
+    sp = _site_packages(py)
+    if not sp:
+        return False
+    if (sp / pkg).is_dir():
+        return True
+    return (sp / f"{pkg}.py").is_file() or (sp / f"{pkg}.pth").is_file()
+
+
+def _first_file(paths, name_pattern="*"):
+    for base in paths:
+        b = Path(base)
+        if not b.is_dir():
+            continue
+        hits = sorted(b.glob(name_pattern))
+        if hits:
+            return str(hits[0])
+    return ""
 
 
 def find_whisper_python(configured=None):
     """找一个装了 faster_whisper 的 Python。"""
-    cands = []
-    if configured:
-        cands.append(configured)
-    cands += [
-        r"D:\workbuddy\whisper\venv\Scripts\python.exe",
-        str(Path.home() / ".workbuddy" / "whisper" / "venv" / "Scripts" / "python.exe"),
-    ]
+    cands = [configured] if configured else []
+    cands += [r"D:\workbuddy\whisper\venv\Scripts\python.exe",
+              str(HOME / ".workbuddy" / "whisper" / "venv" / "Scripts" / "python.exe")]
     for c in cands:
         p = Path(c)
-        if not p.is_file():
-            continue
-        try:
-            r = subprocess.run(
-                [str(p), "-c", "import faster_whisper;print(faster_whisper.__version__)"],
-                capture_output=True, text=True, timeout=25,
-                errors="replace", creationflags=core.NO_WINDOW)
-            if r.returncode == 0:
-                return str(p)
-        except Exception:
-            continue
+        if p.is_file() and _has_pkg(p, "faster_whisper"):
+            return str(p)
     return ""
 
 
@@ -57,32 +87,131 @@ def find_whisper_model(configured=None):
         p = Path(configured)
         if (p / "model.bin").is_file():
             return str(p)
-    for base in (Path(r"D:\workbuddy\whisper\models"),
-                 Path.home() / ".workbuddy" / "whisper" / "models"):
-        if base.is_dir():
-            for d in sorted(base.iterdir()):
-                try:
-                    if (d / "model.bin").is_file():
-                        return str(d)
-                except Exception:
-                    continue
-    return "large-v3"
+    hit = _first_file([r"D:\workbuddy\whisper\models",
+                       HOME / ".workbuddy" / "whisper" / "models"], "*/model.bin")
+    return str(Path(hit).parent) if hit else "large-v3"
+
+
+# ---------------------------------------------------------------------------
+# 三引擎探测：谁装好了、装在哪、用什么参数
+# ---------------------------------------------------------------------------
+
+# 一键搭建的目标位置（sensevoice 装这里）
+SV_DIR = APP / "engine" / "sensevoice"
+# 本机已有的 qwen3 环境
+QWEN_DIRS = [r"D:\workbuddy\qwen-asr",
+             str(HOME / ".workbuddy" / "qwen-asr")]
+
+
+def probe_engines():
+    """返回可用引擎列表，按推荐顺序排。
+
+    每项：{id, label, ok, reason, python, model, tokens, engine_dir,
+           device, compute, threads, note}
+    """
+    out = []
+
+    # ---- SenseVoice：最轻，纯 CPU ----
+    py = SV_DIR / "venv" / "Scripts" / "python.exe"
+    model = SV_DIR / "models" / "model.int8.onnx"
+    tokens = SV_DIR / "models" / "tokens.txt"
+    ok = py.is_file() and model.is_file() and tokens.is_file()
+    reason = ""
+    if not ok:
+        if not py.is_file():
+            reason = "没装环境"
+        elif not model.is_file():
+            reason = "缺模型"
+        else:
+            reason = "缺 tokens.txt"
+    elif not _has_pkg(py, "sherpa_onnx"):
+        ok, reason = False, "环境里没有 sherpa_onnx"
+    out.append({
+        "id": "sensevoice", "label": "SenseVoice（CPU · 最快）",
+        "ok": ok, "reason": reason,
+        "python": str(py), "model": str(model), "tokens": str(tokens),
+        "engine_dir": "", "device": "", "compute": "", "threads": 4,
+        "note": "239 MB · 纯 CPU 55× 实时" if ok else "",
+    })
+
+    # ---- Qwen3-ASR：精度最高，要 GPU ----
+    for d in QWEN_DIRS:
+        base = Path(d)
+        if not (base / "whisper_compat.py").is_file():
+            continue
+        py = base / "venv" / "Scripts" / "python.exe"
+        mdir = base / "models" / "Qwen3-ASR-1.7B"
+        if not mdir.is_dir() or not (mdir / "model.safetensors").is_file():
+            # 权重可能叫别的名字，只要有 config.json + 权重就算
+            if not (mdir / "config.json").is_file():
+                continue
+        ok = py.is_file() and _has_pkg(py, "qwen_asr")
+        out.append({
+            "id": "qwen3", "label": "Qwen3-ASR-1.7B（GPU · 最准）",
+            "ok": ok, "reason": "" if ok else "环境不完整",
+            "python": str(py), "model": str(mdir), "tokens": "",
+            "engine_dir": str(base), "device": "cuda:0", "compute": "",
+            "threads": 0,
+            "note": "4.7 GB · 中文专名最准 · 需 GPU" if ok else "",
+        })
+        break
+
+    # ---- Whisper：兜底，GPU/CPU 都能跑 ----
+    py = find_whisper_python()
+    if py:
+        model = find_whisper_model()
+        ok = str(model) != "large-v3" or True
+        out.append({
+            "id": "whisper", "label": "Whisper large-v3（GPU/CPU）",
+            "ok": True, "reason": "",
+            "python": py, "model": str(model), "tokens": "",
+            "engine_dir": "", "device": "cuda", "compute": "float16",
+            "threads": 0,
+            "note": "3 GB · 通用，中文专名偏弱",
+        })
+    else:
+        out.append({
+            "id": "whisper", "label": "Whisper large-v3（GPU/CPU）",
+            "ok": False, "reason": "没找到 faster-whisper 环境",
+            "python": "", "model": "", "tokens": "", "engine_dir": "",
+            "device": "", "compute": "", "threads": 0, "note": "",
+        })
+
+    return out
+
+
+def pick_engine(engines, prefer=""):
+    """按偏好挑一个可用引擎；偏好不可用就取第一个可用的。"""
+    usable = [e for e in engines if e["ok"]]
+    if not usable:
+        return None
+    if prefer:
+        for e in usable:
+            if e["id"] == prefer:
+                return e
+    return usable[0]
+
 
 
 class Transcriber:
     """常驻 worker 的薄包装。
 
+    spec 来自 probe_engines()，决定用哪个引擎、哪个 Python、哪份模型。
     on_text(text, start_sec, end_sec)   — 一段转写完成
     on_log(text)
     """
 
-    def __init__(self, python_exe, model="large-v3", device="cuda",
-                 compute="float16", seg_sec=20, hotwords="",
+    def __init__(self, spec, seg_sec=20, hotwords="",
                  on_text=None, on_log=None):
-        self.python = python_exe
-        self.model = model
-        self.device = device
-        self.compute = compute
+        self.spec = dict(spec or {})
+        self.engine = self.spec.get("id") or "whisper"
+        self.python = self.spec.get("python") or ""
+        self.model = self.spec.get("model") or ""
+        self.tokens = self.spec.get("tokens") or ""
+        self.engine_dir = self.spec.get("engine_dir") or ""
+        self.device = self.spec.get("device") or ""
+        self.compute = self.spec.get("compute") or ""
+        self.threads = int(self.spec.get("threads") or 0)
         self.hotwords = hotwords or ""
         self.seg_sec = int(seg_sec)
         self.on_text = on_text or (lambda *a: None)
@@ -96,20 +225,38 @@ class Transcriber:
         self.error = ""
         self.lines = []         # [(start_sec, text)]
         self._lock = threading.Lock()
+        self.load_sec = 0.0
+        self.last_ms = 0        # 最近一段的耗时，用于估算实时倍率
 
     # ---------- 生命周期 ----------
 
     def start(self, timeout=90):
         if not self.python or not Path(self.python).is_file():
-            self.error = "找不到可用的 whisper Python 环境"
+            self.error = f"找不到 {self.engine} 的 Python 环境"
             return False
         if not WORKER.is_file():
-            self.error = "缺少 tools/whisper_worker.py"
+            self.error = "缺少 tools/asr_worker.py"
             return False
+
+        cmd = [self.python, str(WORKER), "--engine", self.engine]
+        if self.model:
+            cmd += ["--model", self.model]
+        if self.tokens:
+            cmd += ["--tokens", self.tokens]
+        if self.device:
+            cmd += ["--device", self.device]
+        if self.compute:
+            cmd += ["--compute", self.compute]
+        if self.engine_dir:
+            cmd += ["--engine-dir", self.engine_dir]
+        if self.threads:
+            cmd += ["--threads", str(self.threads)]
+        if self.hotwords:
+            cmd += ["--hotwords", self.hotwords]
+
         try:
             self.proc = subprocess.Popen(
-                [self.python, str(WORKER), self.model, self.device, self.compute,
-                 self.hotwords],
+                cmd,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                 errors="replace", bufsize=1, creationflags=core.NO_WINDOW)
@@ -120,7 +267,7 @@ class Transcriber:
         self._th = threading.Thread(target=self._reader, daemon=True)
         self._th.start()
 
-        # 等 ready（模型加载可能十几秒）
+        # 等 ready（模型加载可能十几秒，qwen3 首次更久）
         t0 = time.time()
         while time.time() - t0 < timeout:
             try:
@@ -133,7 +280,10 @@ class Transcriber:
             if msg.get("ready"):
                 self.ready = True
                 self.device = msg.get("device", self.device)
-                self.on_log(f"转写引擎就绪（{self.model} / {self.device}）")
+                self.load_sec = float(msg.get("load_sec") or 0)
+                self.on_log(
+                    f"转写引擎就绪（{self.engine} / {self.device} / "
+                    f"加载 {self.load_sec:.1f}s）")
                 return True
             if msg.get("ready") is False:
                 self.error = msg.get("error", "转写引擎初始化失败")
@@ -205,6 +355,8 @@ class Transcriber:
                 break
             if msg.get("ready") is not None:
                 continue
+            if msg.get("ms"):
+                self.last_ms = int(msg["ms"])
             text = (msg.get("text") or "").strip()
             if not text:
                 self.seq += 1

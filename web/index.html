@@ -139,9 +139,14 @@
       <div class="set-group-title">实时转写</div>
       <label class="set-switch">
         <input type="checkbox" id="setTr">
-        <span>边录边转成文字（用本机 Whisper，占显存）</span>
+        <span>边录边转成文字（复用本机已装的识别引擎）</span>
       </label>
-      <div class="set-hint" id="setTrState">转写稿会和视频同目录、同文件名（.txt）</div>
+      <div class="set-row">
+        <label>识别引擎</label>
+        <select class="modal-input" id="setEngine"></select>
+        <div class="set-hint" id="setEngineHint">转写稿会和视频同目录、同文件名（.txt）</div>
+      </div>
+      <div class="engine-list" id="engineList"></div>
     </div>
 
     <div class="set-group">

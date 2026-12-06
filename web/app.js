@@ -9,6 +9,7 @@ const S = {
   logOpen: false,
   busy: false,
   env: null,           // 最近一次 env()
+  engines: null,       // 最近一次引擎探测结果
 };
 
 const $ = (id) => document.getElementById(id);
@@ -514,16 +515,44 @@ async function openSettings() {
   $('setKeepTs').checked = !!env.keep_ts;
   $('setTr').checked = !!env.transcribe;
   $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
-  updateTrState();
+  await loadEngines();
   $('setMask').classList.add('is-open');
+}
+
+async function loadEngines() {
+  let info;
+  try {
+    info = await window.pywebview.api.engines();
+  } catch (e) { return; }
+  S.engines = info;
+  const sel = $('setEngine');
+  const rows = info.engines || [];
+  sel.innerHTML = rows.map((e) =>
+    `<option value="${e.id}"${e.id === info.current ? ' selected' : ''}
+      ${e.ok ? '' : ' disabled'}>${esc(e.label)}${e.ok ? '' : '（未安装）'}</option>`
+  ).join('');
+
+  // 每个引擎一行：状态点 + 说明，能用的才可选
+  $('engineList').innerHTML = rows.map((e) => `
+    <div class="engine-row${e.ok ? '' : ' is-off'}">
+      <i class="dot ${e.ok ? 'dot-ok' : 'dot-off'}"></i>
+      <div class="engine-main">
+        <div class="engine-name">${esc(e.label)}</div>
+        <div class="engine-note">${esc(e.ok ? (e.note || '可用') : (e.reason || '未安装'))}</div>
+      </div>
+    </div>`).join('');
+
+  updateTrState();
 }
 
 function updateTrState() {
   const st = S.data?.tr_state || 'off';
-  const el = $('setTrState');
+  const el = $('setEngineHint');
   if (!el) return;
+  const cur = (S.engines?.engines || []).find((e) => e.id === S.engines?.current);
+  const name = cur ? cur.label : '';
   el.textContent = st === 'ready'
-    ? '引擎已就绪（本机 Whisper，不联网）'
+    ? `引擎已就绪：${name}`
     : st === 'loading' ? '模型加载中，首次约 10 秒…'
       : st === 'failed' ? '引擎不可用，详见执行日志'
         : '转写稿会和视频同目录、同文件名（.txt）';
@@ -626,6 +655,10 @@ function bind() {
     $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
   };
   $('setMask').onclick = (e) => { if (e.target === $('setMask')) closeSettings(); };
+  $('setEngine').onchange = async () => {
+    await api('set_engine', $('setEngine').value);
+    await loadEngines();
+  };
   $('setTr').onchange = () => {
     api('set_option', 'transcribe', $('setTr').checked);
   };

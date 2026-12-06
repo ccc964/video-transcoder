@@ -1,0 +1,187 @@
+# -*- coding: utf-8 -*-
+"""通用 ASR worker：stdin 收 wav 路径，stdout 回 JSON 结果。
+
+一个脚本支持三种引擎，靠 --engine 切换。放在外部 Python 里跑，
+模型和依赖都不进 exe —— 这是「一键搭建」能成立的前提。
+
+    python asr_worker.py --engine sensevoice --model model.int8.onnx --tokens tokens.txt
+    python asr_worker.py --engine qwen3 --engine-dir D:\\workbuddy\\qwen-asr --device cuda:0
+    python asr_worker.py --engine whisper --model large-v3 --device cuda --compute float16
+
+统一协议：一行一个 JSON。
+  就绪      {"ready": true, "engine": "...", "device": "...", "load_sec": 1.2}
+  日志      {"log": "..."}
+  结果      {"path": "...", "text": "..."}
+  失败      {"path": "...", "error": "..."}
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+# Whisper 在无语音时爱编这几句；Qwen/SenseVoice 偶尔也抄过去
+HALLUCINATION_MARKERS = (
+    "欢迎订阅我的频道", "请不吝点赞", "订阅转发打赏", "明镜与点点",
+    "优优独播剧场", "字幕由", "amara.org", "谢谢观看", "感谢观看",
+    "请订阅", "下集再见",
+)
+
+
+def _emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def _is_hallucination(text):
+    if not text:
+        return True
+    low = text.lower().replace(" ", "")
+    return any(m.lower().replace(" ", "") in low for m in HALLUCINATION_MARKERS)
+
+
+def _inject_cuda_libs():
+    """ctranslate2 不会自己去 site-packages 找 cuBLAS/cuDNN。"""
+    try:
+        import sysconfig
+        purelib = sysconfig.get_paths().get("purelib", "")
+    except Exception:
+        return
+    for sub in ("cublas", "cudnn", "cuda_nvrtc", "cuda_runtime"):
+        d = os.path.join(purelib, "nvidia", sub, "bin")
+        if os.path.isdir(d):
+            os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+            try:
+                os.add_dll_directory(d)
+            except Exception:
+                pass
+
+
+# --------------------------------------------------------------------------
+# 三种引擎：都实现 load() 和 transcribe(wav) -> str
+# --------------------------------------------------------------------------
+
+class WhisperEngine:
+    name = "whisper"
+
+    def __init__(self, a):
+        _inject_cuda_libs()
+        from faster_whisper import WhisperModel
+        self.m = WhisperModel(a.model or "large-v3", device=a.device or "cuda",
+                              compute_type=a.compute or "float16")
+        self.hotwords = a.hotwords or ""
+        self.device = f"{a.device}/{a.compute}"
+
+    def transcribe(self, wav):
+        segs, _info = self.m.transcribe(
+            wav, language="zh", vad_filter=True, beam_size=1,
+            initial_prompt=(self.hotwords or None),
+            condition_on_previous_text=False)
+        return "".join(s.text for s in segs).strip()
+
+
+class Qwen3Engine:
+    name = "qwen3"
+
+    def __init__(self, a):
+        d = a.engine_dir or ""
+        if d and d not in sys.path:
+            sys.path.insert(0, d)
+        try:
+            from whisper_compat import load, DEFAULT_MODEL
+        except Exception as exc:
+            raise RuntimeError(f"在 {d} 里找不到 whisper_compat.py：{exc}")
+        self.m = load(model=a.model or DEFAULT_MODEL, device=a.device or "cuda:0")
+        self.hotwords = a.hotwords or ""
+        self.device = self.m.device
+
+    def transcribe(self, wav):
+        r = self.m.transcribe(wav, language="zh", word_timestamps=False,
+                              hotwords=(self.hotwords or None))
+        return "".join(s.text for s in r.segments).strip()
+
+
+class SenseVoiceEngine:
+    name = "sensevoice"
+
+    def __init__(self, a):
+        import sherpa_onnx
+        if not a.model or not os.path.isfile(a.model):
+            raise RuntimeError(f"找不到 SenseVoice 模型：{a.model}")
+        if not a.tokens or not os.path.isfile(a.tokens):
+            raise RuntimeError(f"找不到 tokens.txt：{a.tokens}")
+        self.rec = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=a.model, tokens=a.tokens,
+            num_threads=max(1, int(a.threads or 4)),
+            use_itn=True, language="zh", debug=False)
+        self.device = "cpu"
+
+    def transcribe(self, wav):
+        import wave
+        import numpy as np
+        with wave.open(wav, "rb") as f:
+            if f.getframerate() != 16000 or f.getnchannels() != 1:
+                raise RuntimeError(
+                    f"需要 16k 单声道 wav，实际 {f.getframerate()}Hz/{f.getnchannels()}ch")
+            raw = f.readframes(f.getnframes())
+        smp = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        s = self.rec.create_stream()
+        s.accept_waveform(16000, smp)
+        self.rec.decode_stream(s)
+        return (s.result.text or "").strip()
+
+
+ENGINES = {
+    "whisper": WhisperEngine,
+    "qwen3": Qwen3Engine,
+    "sensevoice": SenseVoiceEngine,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--engine", default="whisper", choices=list(ENGINES))
+    ap.add_argument("--model", default="")
+    ap.add_argument("--tokens", default="")
+    ap.add_argument("--device", default="")
+    ap.add_argument("--compute", default="")
+    ap.add_argument("--hotwords", default="")
+    ap.add_argument("--engine-dir", dest="engine_dir", default="")
+    ap.add_argument("--threads", type=int, default=4)
+    a = ap.parse_args()
+
+    t0 = time.time()
+    try:
+        eng = ENGINES[a.engine](a)
+    except Exception as exc:
+        _emit({"ready": False, "engine": a.engine, "error": str(exc)})
+        return 1
+
+    _emit({"ready": True, "engine": a.engine,
+           "device": getattr(eng, "device", ""),
+           "load_sec": round(time.time() - t0, 2)})
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        if line == "__quit__":
+            break
+        if not os.path.isfile(line):
+            continue
+        try:
+            t = time.time()
+            text = eng.transcribe(line)
+            if _is_hallucination(text):
+                text = ""
+            _emit({"path": line, "text": text,
+                   "ms": int((time.time() - t) * 1000)})
+        except Exception as exc:
+            _emit({"path": line, "error": str(exc)})
+
+    _emit({"bye": True})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

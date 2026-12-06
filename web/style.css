@@ -937,6 +937,40 @@ html, body {
 
 .tr-hint.is-err { color: var(--red); }
 
+/* ---------- 引擎列表 ---------- */
+
+.engine-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.engine-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, .015);
+}
+
+.engine-row.is-off { opacity: .55; }
+
+.engine-main { min-width: 0; }
+
+.engine-name {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.engine-note {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
 /* ==========================================================================
    侧栏导航 / 转码视图 / 推流地址
    ========================================================================== */

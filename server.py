@@ -137,6 +137,7 @@ class Api:
         self._tr = None
         self._tr_state = "off"       # off / loading / ready / failed
         self._tr_error = ""
+        self._engine_id = ""         # 当前实际用的引擎
         self.channels = {}
         # 转码队列
         self.tc_files = []
@@ -182,24 +183,55 @@ class Api:
     # ---------------- 转写引擎 ----------------
 
     def _load_transcriber(self):
-        """后台加载模型（十几秒），不阻塞界面。"""
-        py = transcriber.find_whisper_python(self.cfg.get("whisper_python"))
-        if not py:
+        """后台加载模型（几十秒），不阻塞界面。"""
+        engines = transcriber.probe_engines()
+        spec = transcriber.pick_engine(engines, self.cfg.get("asr_engine") or "")
+        if not spec:
             self._tr_state = "failed"
-            self._tr_error = "找不到带 faster-whisper 的 Python 环境"
+            self._tr_error = "没有可用的转写引擎，请先在设置里一键搭建"
             self.log.add(self._tr_error, "err")
             return
-        md = transcriber.find_whisper_model(self.cfg.get("whisper_model"))
-        tr = transcriber.Transcriber(py, model=md, hotwords=HOTWORDS,
+        tr = transcriber.Transcriber(spec, hotwords=HOTWORDS,
                                      on_log=lambda t: self.log.add(t, "muted"))
         self._tr = tr
+        self._engine_id = spec["id"]
         if tr.start(timeout=180):
             self._tr_state = "ready"
-            self.log.add(f"转写引擎就绪（{Path(md).name} / {tr.device}）", "ok")
+            self.log.add(f"转写引擎就绪：{spec['label']}（{tr.device}，"
+                         f"加载 {tr.load_sec:.1f}s）", "ok")
         else:
             self._tr_state = "failed"
             self._tr_error = tr.error or "转写引擎启动失败"
             self.log.add(self._tr_error, "err")
+
+    def engines(self):
+        """给前端：三引擎探测结果 + 当前选中。"""
+        rows = transcriber.probe_engines()
+        cur = self._engine_id or (self.cfg.get("asr_engine") or "")
+        if not cur:
+            picked = transcriber.pick_engine(rows, "")
+            cur = picked["id"] if picked else ""
+        return {"engines": rows, "current": cur, "state": self._tr_state,
+                "error": self._tr_error,
+                "load_sec": getattr(self._tr, "load_sec", 0) if self._tr else 0,
+                "last_ms": getattr(self._tr, "last_ms", 0) if self._tr else 0}
+
+    def set_engine(self, engine_id):
+        """切换引擎：停旧的、起新的。"""
+        self.cfg["asr_engine"] = str(engine_id)
+        cfg = core.load_config(core.app_dir())
+        cfg["asr_engine"] = str(engine_id)
+        core.save_config(core.app_dir(), cfg)
+        if self._tr:
+            self._tr.stop()
+            self._tr = None
+        self._engine_id = str(engine_id)
+        self._tr_state = "off"
+        self._tr_error = ""
+        if self.transcribe_on:
+            self._ensure_transcriber()
+        self.log.add(f"转写引擎切换到 {engine_id}", "info")
+        return {"ok": True}
 
     def _ensure_transcriber(self):
         """开了转写但还没就绪时，起后台线程加载。"""
