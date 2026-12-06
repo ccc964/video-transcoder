@@ -30,3 +30,6 @@ vt_config.json
 Thumbs.db
 desktop.ini
 ~$*
+
+# ---- 主播头像（运行时抓取）----
+avatars/
