@@ -13,21 +13,23 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 # ------------------------------------------------------------------ 配色
-C_BG = "#eff1f5"
+# 取值对齐 Apple 系统外观（中性浅灰底 + 白卡 + 系统蓝），并保留足够对比度：
+#   C_TEXT  on 白 ≈ 17.5:1   C_MUTED on 白 ≈ 5.0:1   （正文/提示都过 4.5:1）
+C_BG = "#f5f5f7"          # 窗口底：中性浅灰（原 #eff1f5 偏冷蓝）
 C_CARD = "#ffffff"
-C_CARD_ALT = "#f7f9fc"
-C_BORDER = "#dde1e8"
-C_TEXT = "#1f2328"
-C_MUTED = "#6b7280"
-C_ACCENT = "#2f6fed"
-C_ACCENT_D = "#2158c9"
-C_ACCENT_SOFT = "#e8effd"
-C_OK = "#14804a"
+C_CARD_ALT = "#f7f7f9"
+C_BORDER = "#d8d8de"      # 白卡靠边框和灰底分离（不做阴影），要比 Apple 的分隔线略深
+C_TEXT = "#1d1d1f"
+C_MUTED = "#6e6e73"
+C_ACCENT = "#0071e3"      # 系统蓝
+C_ACCENT_D = "#005bb8"
+C_ACCENT_SOFT = "#e8f1fd"
+C_OK = "#11804a"
 C_ERR = "#c0392b"
 C_WARN = "#a15c00"
-C_SEL = "#d6e4ff"
-C_DISABLED_BG = "#f1f3f7"
-C_DISABLED_FG = "#a8adb6"
+C_SEL = "#d8e8fd"
+C_DISABLED_BG = "#f1f1f3"
+C_DISABLED_FG = "#a1a1a6"
 
 FONT = "Microsoft YaHei UI"
 
@@ -310,7 +312,7 @@ class RoundButton(tk.Canvas):
     """
 
     def __init__(self, master, text="", command=None, kind="default",
-                 padx=13, pady=6, radius=8, size=9, weight="normal",
+                 padx=14, pady=6, radius=10, size=10, weight="normal",
                  bg=None, width=None, **kw):
         s = _scale_of(kw.pop("scale", None))
         px = lambda v: int(round(v * s))
@@ -557,6 +559,8 @@ class TabBar(tk.Frame):
         self.body.pack(fill="both", expand=True)
         self._pages = []
         self._cur = -1
+        # 切换页签后回调 on_change(idx)，用来让页面外的公共区域跟着变
+        self.on_change = None
 
     def add(self, child, text=""):
         idx = len(self._pages)
@@ -587,6 +591,11 @@ class TabBar(tk.Frame):
                 btn.configure(kind="tab_off")
                 page.pack_forget()
         self._cur = idx
+        if self.on_change:
+            try:
+                self.on_change(idx)
+            except Exception:
+                pass
         return idx
 
     def tabs(self):

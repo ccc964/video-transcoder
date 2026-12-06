@@ -96,7 +96,7 @@ def media_duration(ffprobe_path, media_path):
 def build_command(mode, cq, src, dst, nvenc_h264=True, nvenc_h265=True):
     """返回 (完整参数列表, 是否无损)。mode: copy / h264 / h265"""
     src, dst = str(src), str(dst)
-    args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning",
+    args = ["-hide_banner", "-nostats", "-loglevel", "warning",
             "-progress", "pipe:1"]
     if mode == "copy":
         args += ["-fflags", "+genpts", "-i", src,
@@ -158,12 +158,23 @@ def _kill_tree(proc):
 def _stop_killer(proc, stop_event):
     """后台线程盯停止标志。
 
-    为什么不只在主循环里检查：ffmpeg 用 -loglevel warning 时可能长时间不输出，
-    `for line in proc.stdout` 会一直阻塞，停止信号就永远等不到 —— 守播里点了停止
-    半天没反应、文件删不掉，就是这么来的。
+    为什么不能只在主循环里检查：ffmpeg 用 -loglevel warning 时可能长时间不输出，
+    `for line in proc.stdout` 会一直阻塞，停止信号就永远等不到 —— 表现就是点了
+    停止半天没反应、录制文件被占着删不掉。
+
+    停止时先给 ffmpeg 发 'q' 让它自己收尾（ts 尾部才完整，封装不会报 packet
+    corrupt），几秒内没退再杀进程树。
     """
     while proc.poll() is None:
         if stop_event.wait(0.3):
+            try:
+                if proc.stdin and not proc.stdin.closed:
+                    proc.stdin.write("q\n")
+                    proc.stdin.flush()
+                proc.wait(timeout=6)
+                return
+            except Exception:
+                pass
             _kill_tree(proc)
             try:
                 proc.wait(timeout=5)
@@ -183,6 +194,7 @@ def run_ffmpeg(ffmpeg_path, args, duration=None,
         return False, (f"ffmpeg 不存在：{ffmpeg_path}\n"
                        "（请在界面重新指定，或点「一键下载 ffmpeg」重新装一份）")
     proc = subprocess.Popen([str(ffmpeg_path)] + list(args),
+                            stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace",
                             bufsize=1, creationflags=NO_WINDOW)
@@ -224,12 +236,13 @@ def run_ffmpeg(ffmpeg_path, args, duration=None,
                 proc.kill()
         except Exception:
             pass
-        # 不关 stdout 的话，Windows 上文件句柄会多占一会儿，导致删不掉 ts
-        try:
-            if proc.stdout:
-                proc.stdout.close()
-        except Exception:
-            pass
+        # 不关管道的话，Windows 上文件句柄会多占一会儿，导致删不掉输出文件
+        for pipe in (proc.stdout, proc.stdin):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:
+                pass
 
 
 # ---------- ffmpeg 一键下载安装 ----------
@@ -550,7 +563,7 @@ def prepare_record_source(url, quality=None, wait=False, interval=30, timeout=0,
 
 def build_record_command(url, dst_ts, limit_sec=0, reconnect=True):
     """录制直播源到临时 ts（流式容器，中途停止也不会坏）。"""
-    args = ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning",
+    args = ["-hide_banner", "-nostats", "-loglevel", "warning",
             "-progress", "pipe:1", "-user_agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"]
     if reconnect and url.lower().startswith(("http://", "https://")):
@@ -564,7 +577,7 @@ def build_record_command(url, dst_ts, limit_sec=0, reconnect=True):
 
 
 def remux_command(src, dst):
-    return ["-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning",
+    return ["-hide_banner", "-nostats", "-loglevel", "warning",
             "-fflags", "+genpts", "-i", str(src),
             "-map", "0", "-c", "copy", "-y", str(dst)]
 
@@ -581,6 +594,32 @@ def unique_dst(dst):
         if not c.exists():
             return c
         i += 1
+
+
+def safe_name(text, fallback="直播", limit=40):
+    """把主播昵称之类变成合法文件夹名（Windows 不允许 \\ / : * ? " < > |）。"""
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", str(text or ""))
+    s = re.sub(r"\s+", " ", s).strip(" ._")
+    return (s[:limit] or fallback)
+
+
+def record_target_path(outdir, nickname, ext=".mp4", stamp=None):
+    """录制产物路径：``<outdir>/<主播名>/<主播名>-<日期>.<ext>``
+
+    - 主播名自动清理非法字符，空的用「直播」
+    - 同一天同一主播录第二场时，自动变成 ``主播名-2026-12-07_1.mp4``
+    - 目录不存在会自动创建
+    """
+    import time as _time
+    base = Path(outdir) if outdir else app_dir()
+    who = safe_name(nickname)
+    day = stamp or _time.strftime("%Y-%m-%d")
+    folder = base / who
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        folder = base
+    return unique_dst(folder / f"{who}-{day}{ext}")
 
 
 def load_config(base_dir):

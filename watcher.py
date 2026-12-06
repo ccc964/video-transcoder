@@ -128,13 +128,9 @@ class Watcher:
             return bool(room and douyin.is_ready(room))
         return probe_stream(self.ffprobe, self.target)
 
-    def _make_path(self, info, seg):
-        who = (info.get("nickname") or "").strip() or "直播"
-        who = NAME_BAD.sub("_", who).strip("_")[:40] or "直播"
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        tail = f"_{seg}" if seg > 1 else ""
-        self.outdir.mkdir(parents=True, exist_ok=True)
-        return core.unique_dst(self.outdir / f"{who}_{stamp}{tail}.ts")
+    def _make_path(self, info):
+        """落盘路径：<目录>/<主播名>/<主播名>-<日期>.ts（与手动录制同一套规则）。"""
+        return core.record_target_path(self.outdir, info.get("nickname"), ".ts")
 
     def _record(self, stream_url, ts_path):
         """阻塞录到 ts，期间巡检下播。返回是否录到了内容。"""
@@ -217,7 +213,6 @@ class Watcher:
     def _run(self):
         self._log(f"==== 开始守播｜{self.target}｜每 {self.interval}s 检测一次")
         self._state("watching", "等待开播…")
-        seg = 0
         fails = 0
 
         while not self._stop.is_set():
@@ -241,7 +236,6 @@ class Watcher:
                 self._wait(max(10, self.interval))
                 continue
 
-            seg += 1
             self.sessions += 1
             who = (info.get("nickname") or "").strip()
             title = (info.get("title") or "").strip()
@@ -250,7 +244,7 @@ class Watcher:
                       f"{'｜画质 ' + str(info.get('quality')) if info.get('quality') else ''}")
             self._state("live", "开播了，启动录制…")
 
-            ts_path = self._make_path(info, seg)
+            ts_path = self._make_path(info)
             got = self._record(stream_url, ts_path)
 
             if self._stop.is_set():

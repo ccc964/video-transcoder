@@ -116,33 +116,34 @@ class App:
         st.configure("CardAlt.TFrame", background=C_CARD_ALT)
 
         # ---- 文字 ----
-        st.configure("TLabel", background=C_BG, foreground=C_TEXT, font=(FONT, 9))
+        # 层级按 HIG 拉开：正文 10 / 提示 9（靠颜色降级，不靠缩到看不清）/ 标题 12
+        st.configure("TLabel", background=C_BG, foreground=C_TEXT, font=(FONT, 10))
         st.configure("Card.TLabel", background=C_CARD, foreground=C_TEXT,
-                     font=(FONT, 9))
+                     font=(FONT, 10))
         st.configure("CardTitle.TLabel", background=C_CARD, foreground=C_TEXT,
-                     font=(FONT, 10, "bold"))
+                     font=(FONT, 12, "bold"))
         st.configure("CardHint.TLabel", background=C_CARD, foreground=C_MUTED,
-                     font=(FONT, 8))
+                     font=(FONT, 9))
         st.configure("Hint.TLabel", background=C_BG, foreground=C_MUTED,
-                     font=(FONT, 8))
+                     font=(FONT, 9))
         st.configure("Brand.TLabel", background=C_CARD, foreground=C_TEXT,
-                     font=(FONT, 14, "bold"))
+                     font=(FONT, 15, "bold"))
         st.configure("BrandSub.TLabel", background=C_CARD, foreground=C_MUTED,
-                     font=(FONT, 8))
+                     font=(FONT, 9))
 
         # ---- 按钮 ----
         # 按钮已全部换成 ui.RoundButton（Canvas 自绘圆角），ttk 的 TButton /
         # Accent.TButton / Ghost.TButton / Chip.TButton / TMenubutton 样式不再需要。
 
         # ---- 输入 ----
-        st.configure("TEntry", font=(FONT, 9), padding=(px(6), px(4)),
+        st.configure("TEntry", font=(FONT, 10), padding=(px(6), px(4)),
                      fieldbackground=C_CARD, background=C_CARD,
                      foreground=C_TEXT, bordercolor=C_BORDER, relief="flat",
                      insertcolor=C_TEXT)
         st.map("TEntry", bordercolor=[("focus", C_ACCENT)],
                lightcolor=[("focus", C_ACCENT)], darkcolor=[("focus", C_ACCENT)])
 
-        st.configure("TCombobox", font=(FONT, 9), padding=(px(6), px(3)),
+        st.configure("TCombobox", font=(FONT, 10), padding=(px(6), px(3)),
                      fieldbackground=C_CARD, background=C_CARD,
                      foreground=C_TEXT, bordercolor=C_BORDER, relief="flat",
                      arrowcolor=C_MUTED)
@@ -167,21 +168,21 @@ class App:
                    indicatorforeground=[("selected", "#ffffff"),
                                         ("!selected", C_MUTED)])
         st.configure("TCheckbutton", background=C_CARD, foreground=C_TEXT,
-                     font=(FONT, 9), focuscolor=C_CARD, relief="flat",
+                     font=(FONT, 10), focuscolor=C_CARD, relief="flat",
                      padding=(0, px(2)))
         st.map("TCheckbutton", background=[("active", C_CARD)])
         st.configure("TRadiobutton", background=C_CARD, foreground=C_TEXT,
-                     font=(FONT, 9), focuscolor=C_CARD, relief="flat",
+                     font=(FONT, 10), focuscolor=C_CARD, relief="flat",
                      padding=(0, px(2)))
         st.map("TRadiobutton", background=[("active", C_CARD)])
 
         # ---- 表格 ----
-        st.configure("Treeview", font=(FONT, 9), rowheight=px(24),
+        st.configure("Treeview", font=(FONT, 10), rowheight=px(26),
                      background=C_CARD, fieldbackground=C_CARD,
                      foreground=C_TEXT, bordercolor=C_BORDER, relief="flat")
         st.map("Treeview", background=[("selected", C_SEL)],
                foreground=[("selected", C_TEXT)])
-        st.configure("Treeview.Heading", font=(FONT, 9, "bold"),
+        st.configure("Treeview.Heading", font=(FONT, 10, "bold"),
                      background=C_CARD_ALT, foreground=C_MUTED,
                      bordercolor=C_BORDER, relief="flat", padding=(px(6), px(5)))
         st.map("Treeview.Heading", background=[("active", "#eaeef5")])
@@ -199,7 +200,7 @@ class App:
                      bordercolor=C_BG, arrowcolor=C_MUTED, relief="flat")
         st.map("TScrollbar", background=[("active", "#d3d9e3")])
 
-        st.configure("TSpinbox", font=(FONT, 9), padding=(px(4), px(2)),
+        st.configure("TSpinbox", font=(FONT, 10), padding=(px(4), px(2)),
                      fieldbackground=C_CARD, background=C_CARD,
                      foreground=C_TEXT, bordercolor=C_BORDER, arrowcolor=C_MUTED,
                      relief="flat")
@@ -213,7 +214,7 @@ class App:
         """一张圆角白卡片；内容放进返回值的 .inner。"""
         s = self.scale
         pad = pad if pad is not None else int(8 * s)
-        return ui.RoundCard(parent, pad=pad, radius=int(12 * s), scale=s)
+        return ui.RoundCard(parent, pad=pad, radius=int(16 * s), scale=s)
 
     def _section(self, parent, text, hint=""):
         """卡片内的小标题行，返回 (行容器, 内容容器)。"""
@@ -431,8 +432,11 @@ class App:
         bottom = self._card(self.root)
         bottom.pack(side="bottom", fill="x", padx=px(12), pady=(px(6), px(8)))
         bf = bottom.inner
-        row_b = tk.Frame(bf, bg=C_CARD)
-        row_b.pack(fill="x")
+        # 转码操作条只属于「视频转码」页 —— 录制页有自己的开始/停止，
+        # 全局挂在这里会让录制页出现两个同级主按钮（HIG：一个视图一个主动作）
+        self.op_row = tk.Frame(bf, bg=C_CARD)
+        self.op_row.pack(fill="x")
+        row_b = self.op_row
         self.btn_start = ui.RoundButton(row_b, text="开始转换", kind="accent",
                                     command=self._start)
         self.btn_start.pack(side="left")
@@ -445,8 +449,9 @@ class App:
         self.pbar.pack(side="right")
 
         logwrap = tk.Frame(bf, bg=C_BORDER, highlightthickness=0)
+        self.logwrap = logwrap
         logwrap.pack(fill="x", pady=(px(8), 0))
-        self.txt = tk.Text(logwrap, height=5, state="disabled", wrap="none",
+        self.txt = tk.Text(logwrap, height=4, state="disabled", wrap="none",
                            font=(FONT, 9), bg=C_CARD_ALT, fg=C_TEXT,
                            relief="flat", bd=0, padx=px(8), pady=px(6),
                            insertbackground=C_TEXT, selectbackground=C_SEL,
@@ -462,7 +467,26 @@ class App:
 
         # 页签最后 pack：窗口不够高时优先压缩页签，日志始终可见
         self.nb.pack(fill="both", expand=True, padx=px(12), pady=0)
+        # 切页时同步底部公共区域（转码操作条只在转码页显示）
+        self.nb.on_change = self._on_tab_changed
+        self._on_tab_changed(self.nb.select())
 
+
+    def _on_tab_changed(self, idx):
+        """转码操作条只在转码页出现；录制页用自己的「开始录制 / 开始守播」。"""
+        try:
+            idx = int(idx)
+        except Exception:
+            return
+        try:
+            if idx == 0:
+                self.op_row.pack(fill="x", before=self.logwrap)
+                self.root.title("视频转码 · ffmpeg")
+            else:
+                self.op_row.pack_forget()
+                self.root.title("直播录制 · ffmpeg")
+        except Exception:
+            pass
 
     def _enable_dnd(self):
         try:
@@ -616,17 +640,17 @@ class App:
 
         drow = tk.Frame(f3, bg=C_CARD)
         drow.pack(fill="x", pady=(px(8), 0))
-        ttk.Label(drow, text="保存到", style="Card.TLabel").pack(side="left")
+        ttk.Label(drow, text="保存文件夹", style="Card.TLabel").pack(side="left")
         self.var_rec_dst = tk.StringVar()
         ui.RoundEntry(drow, textvariable=self.var_rec_dst).pack(
             side="left", fill="x", expand=True, padx=(px(8), px(4)))
-        ui.RoundButton(drow, text="…", width=34, kind="ghost",
+        ui.RoundButton(drow, text="选择…", width=56, kind="ghost",
                    command=self._pick_rec_dst).pack(side="left")
 
         # 提示和「最长录制」并成一行，省纵向空间
         orow = tk.Frame(f3, bg=C_CARD)
         orow.pack(fill="x", pady=(px(6), 0))
-        ttk.Label(orow, text="留空 = 按「主播名_日期_时间.mp4」自动命名",
+        ttk.Label(orow, text="留空 = 存到程序目录；会自动建「主播名」子文件夹",
                   style="CardHint.TLabel").pack(side="left")
         # 注意 side="right" 是「后 pack 的靠左」，所以右起第一个要先 pack
         ttk.Label(orow, text="分钟（0 = 不限）", style="CardHint.TLabel").pack(
@@ -679,7 +703,7 @@ class App:
 
         wrow = tk.Frame(fw, bg=C_CARD)
         wrow.pack(fill="x", pady=(px(8), 0))
-        self.btn_watch_start = ui.RoundButton(wrow, text="开始守播", kind="accent",
+        self.btn_watch_start = ui.RoundButton(wrow, text="开始守播", kind="default",
                                               command=self._start_watch)
         self.btn_watch_start.pack(side="left")
         self.btn_watch_stop = ui.RoundButton(wrow, text="停止守播", kind="ghost",
@@ -807,9 +831,8 @@ class App:
             self._save_cfg()
 
     def _pick_rec_dst(self):
-        p = filedialog.asksaveasfilename(title="选择录制保存位置",
-                                         defaultextension=".ts",
-                                         filetypes=[("视频", "*.mp4 *.ts *.mkv *.flv")])
+        p = filedialog.askdirectory(
+            title="选择录制保存文件夹（会在里面按主播名建子文件夹）")
         if p:
             self.var_rec_dst.set(p)
 
@@ -1006,13 +1029,10 @@ class App:
             messagebox.showinfo("提示", "请先填直播源：抖音号 / 直播间链接 / m3u8 直链")
             return
 
-        # 保存目录：「保存到」填的是文件就取它的父目录
-        dst_in = self.var_rec_dst.get().strip()
-        if dst_in:
-            p = Path(dst_in)
-            outdir = p.parent if p.suffix else p
-        else:
-            outdir = Path(self.var_outdir.get().strip() or core.app_dir())
+        # 保存目录：「保存到」现在就是文件夹
+        outdir = Path(self.var_rec_dst.get().strip()
+                      or self.var_outdir.get().strip()
+                      or core.app_dir())
 
         try:
             interval = max(10, int(self.var_watch_interval.get() or 30))
@@ -1102,15 +1122,14 @@ class App:
                 self.q.put(("probed", info))
 
             # ---- 2. 决定保存路径 ----
-            if dst_in:
+            # 「保存到」填的是文件夹 → 自动落到 <文件夹>/<主播名>/<主播名>-<日期>.mp4
+            # 若手填了带扩展名的完整路径，则尊重原样（老用法保留）
+            dst_in = (dst_in or "").strip()
+            if dst_in and Path(dst_in).suffix.lower() in (".mp4", ".ts", ".mkv", ".flv"):
                 dst = Path(dst_in)
-                if dst.suffix.lower() not in (".mp4", ".ts", ".mkv", ".flv"):
-                    dst = dst.with_suffix(".ts")
             else:
-                base = self.var_outdir.get().strip() or str(core.app_dir())
-                prefix = (info.get("nickname") or "").strip() or "直播"
-                prefix = re.sub(r'[\\/:*?"<>|]', "_", prefix)[:40]
-                dst = Path(base) / f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
+                base = dst_in or self.var_outdir.get().strip() or str(core.app_dir())
+                dst = core.record_target_path(base, info.get("nickname"), ".mp4")
             try:
                 dst.parent.mkdir(parents=True, exist_ok=True)
             except Exception:
@@ -1476,8 +1495,13 @@ class App:
                     _, path, ver, nv_h, nv_5 = item
                     if path:
                         self.var_ffmpeg.set(path)
-                        self.lbl_ff.config(text=ver.split("(")[0].strip(),
-                                           foreground=C_OK)
+                        # 版本串很长（含 Copyright），只留能认出是哪一版的部分，
+                        # 全文仍在日志里
+                        short = ver.split("(")[0].strip()
+                        short = short.replace("ffmpeg version ", "").strip()
+                        if len(short) > 34:
+                            short = short[:34] + "…"
+                        self.lbl_ff.config(text=short, foreground=C_OK)
                         self._log(f"ffmpeg 就绪：{ver}")
                     else:
                         self.lbl_ff.config(text="未找到 ffmpeg", foreground=C_ERR)
