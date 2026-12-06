@@ -1,10 +1,12 @@
-# 视频转码 + 直播录制
+# 视频转码 + 直播录制 + 守播
 
-基于 ffmpeg 的视频批量转码/转封装 + 直播源录制工具。**交付只要一个 exe（11.5MB）**，
+基于 ffmpeg 的视频批量转码/转封装 + 直播源录制工具。**交付只要一个 exe（13.1MB）**，
 换电脑拷过去双击即用，首次运行点一下「一键下载 ffmpeg」即可（约 82MB，实测 8 秒下完）。
 
 **直播录制支持抖音直播间直接开录**：粘贴直播间链接、房间号、App 分享短链或用户主页链接，
 工具自动解析出推流地址再录制，不用自己去抓流。
+
+**守播**：填个抖音号挂着就行，开播自动录、下播自动收尾、然后继续等下一场，不用掐点守着。
 
 界面是**圆角卡片式布局**（Win11 风格）：浅灰底 + 白色圆角卡片、圆角按钮/输入框/胶囊页签，
 执行日志按结果着色（成功绿、失败红、警告橙）；解析过的主播会进「常看主播」，下次一键重新解析。
@@ -14,7 +16,7 @@
 
 **直接下载 exe（推荐，无需 Python）**
 
-👉 [VideoTranscoder.exe](https://github.com/ccc964/video-transcoder/releases/latest/download/VideoTranscoder.exe)（v2.1，11.5 MB）
+👉 [VideoTranscoder.exe](https://github.com/ccc964/video-transcoder/releases/latest/download/VideoTranscoder.exe)（v3.0，13.1 MB）
 
 **国内直连 github.com 通常连接被重置**，下载同一条链接请套加速代理：
 
