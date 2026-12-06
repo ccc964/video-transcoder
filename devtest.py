@@ -286,7 +286,7 @@ def main():
               and sample_mp4.with_suffix(".srt").is_file(),
               str(list(p.name for p in tmp.iterdir())))
         # 还原到默认目录
-        s.js("S.lib.root = ''; await loadLibrary();")
+        s.js("(async () => { S.lib.root = ''; await loadLibrary(); })()")
         time.sleep(1.5)
         shutil.rmtree(tmp, ignore_errors=True)
 
