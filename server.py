@@ -718,7 +718,7 @@ def run():
     api = Api()
     url = (WEB_DIR / "index.html").as_uri()
     win = webview.create_window(
-        "正茶司 · 直播录制台", url=url,
+        "直播录制台 · ccc964", url=url,
         js_api=api, width=1240, height=840, min_size=(980, 640),
         background_color="#f5f5f7")
     api._win = win

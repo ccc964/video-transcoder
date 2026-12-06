@@ -77,16 +77,14 @@ html, body {
 }
 
 .brand-logo {
+  flex: none;
   width: 32px; height: 32px;
-  display: grid; place-items: center;
   border-radius: 9px;
-  background: linear-gradient(145deg, #2f7d4f, #1d5c39);
-  color: #fff;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -.02em;
-  box-shadow: 0 1px 3px rgba(29, 92, 57, .3);
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
 }
+
+.brand-logo svg { display: block; }
 
 .brand-name { font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .brand-sub  { font-size: 11px; color: var(--text-3); margin-top: 1px; }
