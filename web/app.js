@@ -110,12 +110,16 @@ function renderSideFoot(disk) {
 
 function renderTopbar(ch, view) {
   const bar = $('topbar');
+  // 设置用「滑杆」而不是齿轮：手写的齿轮 8 条放射线，缩到 16px 就是一朵雪花
   const setBtn = `
       <button class="icon-btn" id="btnSet" title="设置">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-          <circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M8 1.6v1.8M8 12.6v1.8M14.4 8h-1.8M3.4 8H1.6M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3M12.5 12.5l-1.3-1.3M4.8 4.8 3.5 3.5"
-                stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
+             stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+          <path d="M2.6 5h3.1M9.2 5h4.2"/>
+          <circle cx="7.4" cy="5" r="1.7" fill="currentColor" stroke="none"/>
+          <path d="M2.6 11h5.7M11.8 11h1.6"/>
+          <circle cx="10" cy="11" r="1.7" fill="currentColor" stroke="none"/>
+        </svg>
       </button>`;
   if (view === 'transcode') {
     bar.innerHTML = `
@@ -280,7 +284,16 @@ function renderMain(ch) {
   if (!ch) {
     box.innerHTML = `
       <div class="welcome">
-        <div class="welcome-icon">茶</div>
+        <div class="welcome-icon">
+          <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+            <rect width="64" height="64" rx="18" fill="#1a1a1d"/>
+            <circle cx="27" cy="25" r="8.4" fill="#ffffff"/>
+            <path d="M12.5 49.5c0-8.4 6.5-13.2 14.5-13.2s14.5 4.8 14.5 13.2"
+                  fill="#ffffff"/>
+            <circle cx="46" cy="45.5" r="7.4" fill="#ff3b30"
+                    stroke="#1a1a1d" stroke-width="3.2"/>
+          </svg>
+        </div>
         <h2>先添加一个主播</h2>
         <p>粘贴直播间链接或抖音号，工具会自动盯着——开播就录，下播自动收尾。</p>
         <button class="btn btn-primary" onclick="openModal()">添加主播</button>
