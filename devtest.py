@@ -4,12 +4,42 @@
 比截图靠谱 —— 截图只能看个大概，DOM 断言能给出确定结论。
 """
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import cdp
 
 PASS, FAIL = [], []
+
+
+def make_sample_video(dst):
+    """造一个 8 秒的小 mp4（带一声响，够转写链路跑通）。没有 ffmpeg 就返回 False。"""
+    ff = None
+    for cand in (r"C:\ProgramData\chocolatey\bin\ffmpeg.exe", "ffmpeg"):
+        try:
+            r = subprocess.run([cand, "-version"], capture_output=True, timeout=20)
+            if r.returncode == 0:
+                ff = cand
+                break
+        except Exception:
+            continue
+    if not ff:
+        return False
+    try:
+        r = subprocess.run(
+            [ff, "-y", "-v", "error", "-f", "lavfi", "-i",
+             "testsrc=size=320x180:rate=10:duration=8",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+             "-c:a", "aac", str(dst)],
+            capture_output=True, timeout=180)
+        return r.returncode == 0 and dst.is_file()
+    except Exception:
+        return False
 
 
 def check(name, cond, detail=""):
@@ -170,10 +200,17 @@ def main():
 
     # 搜索过滤
     print("\n   -- 搜索过滤 --")
-    s.js("""(() => { const el = document.querySelector('#libSearch');
+    # 用真实列表里的某个片段来搜，保证在任何数据集上都能命中
+    sample = s.js("""(() => {
+      const n = document.querySelector('#libList .lib-name');
+      if (!n) return null;
+      const t = n.textContent;
+      return t.length > 6 ? t.slice(2, 6) : t;
+    })()""")
+    s.js(f"""(() => {{ const el = document.querySelector('#libSearch');
         el.focus();
-        el.value = '-3';
-        el.dispatchEvent(new Event('input', {bubbles:true})); })()""")
+        el.value = {json.dumps(sample or '')};
+        el.dispatchEvent(new Event('input', {{bubbles:true}})); }})()""")
     time.sleep(1.0)
     filtered = s.js("""(() => ({
       rows: document.querySelectorAll('#libList .lib-row').length,
@@ -193,41 +230,65 @@ def main():
 
     # ---------------- 3b. 一键转写（真实链路） ----------------
     print("\n   -- 一键转写真实链路 --")
-    s.js("""(() => {
-      const rows = [...document.querySelectorAll('#libList .lib-row')];
-      const target = rows.find(r => r.querySelector('.lib-name').textContent.includes('-1.mp4'))
-                       || rows[0];
-      target.querySelector('.lib-do[data-m="transcribe"]').click();
-    })()""")
-    time.sleep(2.0)
-    running = s.js("""(() => {
-      const p = (S.data && S.data.library && S.data.library.prog) || {};
-      const box = document.querySelector('#libProg');
-      return {running: !!p.running, mode: p.mode, done: p.done, total: p.total,
-              progHidden: box ? box.hidden : null,
-              text: document.querySelector('#libProgText') ?
-                    document.querySelector('#libProgText').textContent : ''};
-    })()""")
-    print("   处理中:", json.dumps(running, ensure_ascii=False))
-    check("一键转写已启动后台任务", running["running"] is True or running["total"] > 0,
-          json.dumps(running, ensure_ascii=False))
-    check("进度条在视频管理里可见", running["progHidden"] is False)
-    # 等它跑完
-    t0 = time.time()
-    while time.time() - t0 < 180:
-        st = s.js("S.data.library.prog.running")
-        if st is False:
-            break
+    # 自带一个小样本目录，测试不依赖任何已有数据，也不会去动用户的真实录像
+    tmp = Path(tempfile.mkdtemp(prefix="vt_devtest_"))
+    sample_mp4 = tmp / "样本-2026-12-07.mp4"
+    made = make_sample_video(sample_mp4)
+    if not made:
+        check("能造出测试样本视频", False, "ffmpeg 不可用，跳过转写链路")
+    else:
+        s.js(f"""(async () => {{
+          S.lib.root = {json.dumps(str(tmp))};
+          await loadLibrary();
+        }})()""")
+        time.sleep(2.0)
+        rows = s.js("document.querySelectorAll('#libList .lib-row').length")
+        print(f"   切到样本目录 {tmp}，行数 {rows}")
+        check("可切换管理目录", rows == 1, f"{rows} 行")
+
+        s.js("""(() => {
+          const rows = [...document.querySelectorAll('#libList .lib-row')];
+          const target = rows[0];
+          target.querySelector('.lib-do[data-m="transcribe"]').click();
+        })()""")
+        time.sleep(2.0)
+        running = s.js("""(() => {
+          const p = (S.data && S.data.library && S.data.library.prog) || {};
+          const box = document.querySelector('#libProg');
+          return {running: !!p.running, mode: p.mode, done: p.done, total: p.total,
+                  progHidden: box ? box.hidden : null,
+                  text: document.querySelector('#libProgText') ?
+                        document.querySelector('#libProgText').textContent : ''};
+        })()""")
+        print("   处理中:", json.dumps(running, ensure_ascii=False))
+        check("一键转写已启动后台任务", running["running"] is True or running["total"] > 0,
+              json.dumps(running, ensure_ascii=False))
+        check("进度条在视频管理里可见", running["progHidden"] is False)
+        # 等它跑完
+        t0 = time.time()
+        while time.time() - t0 < 180:
+            st = s.js("S.data.library.prog.running")
+            if st is False:
+                break
+            time.sleep(1.5)
+        fin = s.js("""(() => {
+          const p = S.data.library.prog;
+          const rows = [...document.querySelectorAll('#libList .lib-row')];
+          return {done: p.done, ok: p.ok, fail: p.fail, running: p.running,
+                  hasOkTag: rows.some(r => r.querySelector('.lib-tag.is-ok'))};
+        })()""")
+        print("   处理完成:", json.dumps(fin, ensure_ascii=False))
+        check("转写任务完成且成功", fin["ok"] >= 1 and fin["fail"] == 0,
+              json.dumps(fin, ensure_ascii=False))
+        check("列表刷新出「有文稿/有字幕」标记", fin["hasOkTag"] is True)
+        check("产物落在源文件旁",
+              sample_mp4.with_suffix(".txt").is_file()
+              and sample_mp4.with_suffix(".srt").is_file(),
+              str(list(p.name for p in tmp.iterdir())))
+        # 还原到默认目录
+        s.js("S.lib.root = ''; await loadLibrary();")
         time.sleep(1.5)
-    fin = s.js("""(() => {
-      const p = S.data.library.prog;
-      const rows = [...document.querySelectorAll('#libList .lib-row')];
-      return {done: p.done, ok: p.ok, fail: p.fail, running: p.running,
-              hasOkTag: rows.some(r => r.querySelector('.lib-tag.is-ok'))};
-    })()""")
-    print("   处理完成:", json.dumps(fin, ensure_ascii=False))
-    check("转写任务完成且成功", fin["ok"] >= 1 and fin["fail"] == 0, json.dumps(fin, ensure_ascii=False))
-    check("列表刷新出「有文稿/有字幕」标记", fin["hasOkTag"] is True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------------- 3c. 视图切换回归 ----------------
     print("   -- 视图切换后内容不能丢 --")
@@ -256,8 +317,20 @@ def main():
     # ---------------- 4. 抖音头像 ----------------
     print("\n=== 4. 主播抖音头像 ===")
     goto(s, "Transcode")
+    # 没有主播就临时加一个（验证完再删掉，不留痕迹）
+    had = s.js("(S.data.channels || []).length")
+    tmp_cid = ""
+    if not had:
+        print("   当前没有主播，临时加一个测试主播…")
+        r = s.js("""(async () => {
+          try { return await window.pywebview.api.add_channel('Gxq_0325'); }
+          catch (e) { return {ok: false, error: String(e)}; }
+        })()""")
+        print("   add_channel:", json.dumps(r, ensure_ascii=False))
+        time.sleep(3.0)
+        tmp_cid = (r or {}).get("id") or ""
     s.js("document.querySelector('#channels .channel').click()")
-    time.sleep(1.5)
+    time.sleep(2.0)
     av = s.js("""(() => {
       const img = document.querySelector('.avatar-img');
       const box = document.querySelector('.avatar');
@@ -280,6 +353,12 @@ def main():
           json.dumps(av["natural"]))
     check("头像尺寸正常（圆形 34px）",
           av["rect"] and 24 <= av["rect"]["w"] <= 44, json.dumps(av["rect"]))
+
+    if tmp_cid:
+        s.js(f"""(async () => {{ await window.pywebview.api.remove_channel('{tmp_cid}'); }})()""")
+        time.sleep(1.5)
+        left = s.js("(S.data.channels || []).length")
+        check("临时测试主播已清理", left == 0, f"剩 {left} 个")
 
     # ---------------- 汇总 ----------------
     print("\n" + "=" * 58)
