@@ -240,6 +240,7 @@ class Transcriber:
         self._lock = threading.Lock()
         self.load_sec = 0.0
         self.last_ms = 0        # 最近一段的耗时，用于估算实时倍率
+        self.busy = False       # 有任务在队列里等着出结果
 
     # ---------- 生命周期 ----------
 
@@ -353,9 +354,33 @@ class Transcriber:
         try:
             p.stdin.write(str(wav_path) + "\n")
             p.stdin.flush()
+            self.busy = True
             return True
         except Exception:
             return False
+
+    def take(self, path, timeout=600):
+        """等某个文件的结果出来，返回 (text, segments)。
+
+        给「视频转写」用：它要拿到带时间戳的分段自己写字幕，
+        不能走 drain()（那是实时转写按顺序消费的）。
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                msg = self._out_q.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            if msg.get("ready") is not None or msg.get("bye"):
+                continue
+            if msg.get("path") != path:
+                continue
+            self.busy = False
+            if msg.get("error"):
+                raise RuntimeError(msg["error"])
+            return (msg.get("text") or ""), (msg.get("segments") or [])
+        self.busy = False
+        raise TimeoutError(f"转写超时（{timeout}s）")
 
     def drain(self, start_seq=None):
         """取走已完成的结果，返回 [(start_sec, text)]。"""

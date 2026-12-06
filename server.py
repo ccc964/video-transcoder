@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +27,31 @@ import watcher
 
 WEB_DIR = Path(__file__).parent / "web"
 CFG_KEY = "web_channels"
+
+
+def _to_srt(segs):
+    """把 (start, end, text) 分段转成 SRT 字幕。"""
+    def ts(t):
+        t = max(0.0, float(t))
+        h = int(t // 3600)
+        m = int(t % 3600 // 60)
+        s = int(t % 60)
+        ms = int(round((t - int(t)) * 1000))
+        if ms == 1000:
+            ms, s = 0, s + 1
+        return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+    out = []
+    for i, item in enumerate(segs or [], 1):
+        try:
+            a, b, txt = item[0], item[1], item[2]
+        except (IndexError, TypeError):
+            continue
+        txt = (txt or "").strip()
+        if not txt:
+            continue
+        out.append(f"{i}\n{ts(a)} --> {ts(b)}\n{txt}\n")
+    return "\n".join(out)
 
 # 转写的初始提示词：压住专有名词的同音错字（正茶司→郑察司、普洱→普尔 这类）
 HOTWORDS = ("正茶司, 普洱茶, 古树, 生茶, 熟茶, 易武, 弯弓, 冰岛, 老班章, 昔归, "
@@ -125,6 +151,38 @@ class Log:
             return list(self.rows)[-limit:]
 
 
+def _split_wav(src, out_dir, seconds=20.0):
+    """把 16k 单声道 wav 按固定秒数切片，返回切片文件列表。
+
+    不用 ffmpeg 再跑一遍 —— 直接读 wav 写 wav，快且不会踩
+    「多输出时 -f segment 切不准」的坑。
+    """
+    import wave
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pieces = []
+    with wave.open(str(src), "rb") as f:
+        rate = f.getframerate()
+        channels = f.getnchannels()
+        width = f.getsampwidth()
+        if channels != 1 or width != 2:
+            raise RuntimeError(f"音频格式不对：{channels}ch/{width * 8}bit")
+        step = int(rate * seconds)
+        idx = 0
+        while True:
+            data = f.readframes(step)
+            if not data:
+                break
+            p = out_dir / f"seg_{idx:04d}.wav"
+            with wave.open(str(p), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(data)
+            pieces.append(p)
+            idx += 1
+    return pieces
+
+
 class Api:
     def __init__(self):
         self.log = Log()
@@ -145,6 +203,7 @@ class Api:
         # 转码队列
         self.tc_files = []
         self.tc_running = False
+        self.vp_mode = "transcode"      # transcode（转码） | transcribe（转写）
         self.tc_stop_ev = threading.Event()
         self.tc_prog = {"done": 0, "total": 0, "current": "", "pct": 0, "ok": 0, "fail": 0}
         self.tc_opts = {
@@ -152,6 +211,7 @@ class Api:
             "format": self.cfg.get("tc_format") or "mp4",
             "cq": int(self.cfg.get("tc_cq") or 23),
             "outdir": self.cfg.get("tc_outdir") or "",
+            "asr_format": self.cfg.get("tc_asr_format") or "both",
         }
         self._lock = threading.Lock()
         self._win = None
@@ -432,6 +492,7 @@ class Api:
                 "running": self.tc_running,
                 "prog": dict(self.tc_prog),
                 "opts": dict(self.tc_opts),
+                "mode": self.vp_mode,
             },
             "install": self.installer.status(),
         }
@@ -630,7 +691,7 @@ class Api:
         return {"ok": True}
 
     def tc_set(self, key, value):
-        if key in ("mode", "format"):
+        if key in ("mode", "format", "asr_format"):
             self.tc_opts[key] = str(value)
         elif key == "cq":
             self.tc_opts["cq"] = max(16, min(32, int(value)))
@@ -659,14 +720,15 @@ class Api:
         cfg["tc_format"] = self.tc_opts.get("format", "mp4")
         cfg["tc_cq"] = self.tc_opts.get("cq", 23)
         cfg["tc_outdir"] = self.tc_opts.get("outdir", "")
+        cfg["tc_asr_format"] = self.tc_opts.get("asr_format", "both")
         core.save_config(core.app_dir(), cfg)
         return {"ok": True}
 
     def tc_start(self):
         if self.tc_running:
-            return {"ok": False, "error": "正在转码中"}
+            return {"ok": False, "error": "正在处理中"}
         if not self.tc_files:
-            return {"ok": False, "error": "先添加要转的文件"}
+            return {"ok": False, "error": "先添加要处理的文件"}
         ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
         if not ff:
             return {"ok": False, "error": "未找到 ffmpeg"}
@@ -674,9 +736,131 @@ class Api:
         self.tc_stop_ev = threading.Event()
         self.tc_prog = {"done": 0, "total": len(self.tc_files),
                         "current": "", "pct": 0, "ok": 0, "fail": 0}
-        threading.Thread(target=self._tc_run, args=(ff,), daemon=True).start()
-        self.log.add(f"开始转码，共 {len(self.tc_files)} 个文件", "ok")
+        if self.vp_mode == "transcribe":
+            threading.Thread(target=self._tr_run, args=(ff,), daemon=True).start()
+            self.log.add(f"开始转写，共 {len(self.tc_files)} 个文件", "ok")
+        else:
+            threading.Thread(target=self._tc_run, args=(ff,), daemon=True).start()
+            self.log.add(f"开始转码，共 {len(self.tc_files)} 个文件", "ok")
         return {"ok": True}
+
+    def set_vp_mode(self, mode):
+        """视频处理的子模式：transcode（转码）/ transcribe（转写）。"""
+        self.vp_mode = "transcribe" if str(mode) == "transcribe" else "transcode"
+        return {"ok": True, "mode": self.vp_mode}
+
+    # ---------------- 视频转写 ----------------
+
+    def _tr_run(self, ff):
+        """对视频文件做语音转写：抽音轨 → 识别 → 出 txt / srt。"""
+        items = list(self.tc_files)
+        fmt = self.tc_opts.get("asr_format", "txt")
+        outdir = (self.tc_opts.get("outdir") or "").strip()
+        tmpd = tempfile.mkdtemp(prefix="vp_asr_")
+
+        # 优先复用实时转写那个实例（省一次模型加载），忙就自己起一个
+        tr = self._tr if (self._tr and self._tr.ready and not self._tr.busy) else None
+        own = False
+        if tr is None:
+            spec = transcriber.pick_engine(transcriber.probe_engines(),
+                                           self.cfg.get("asr_engine") or "")
+            if not spec:
+                self.tc_prog["fail"] = len(items)
+                self.log.add("没有可用的识别引擎，请先在设置里一键搭建", "err")
+                self.tc_running = False
+                shutil.rmtree(tmpd, ignore_errors=True)
+                return
+            self.log.add(f"加载识别引擎：{spec['label']}", "info")
+            tr = transcriber.Transcriber(spec, hotwords=HOTWORDS,
+                                         on_log=lambda t: self.log.add(t, "muted"))
+            if not tr.start(timeout=240):
+                self.tc_prog["fail"] = len(items)
+                self.log.add(f"识别引擎启动失败：{tr.error}", "err")
+                self.tc_running = False
+                shutil.rmtree(tmpd, ignore_errors=True)
+                return
+            own = True
+
+        try:
+            for item in items:
+                if self.tc_stop_ev.is_set():
+                    break
+                src = Path(item["path"])
+                self.tc_prog["current"] = src.name
+                self.tc_prog["pct"] = 0
+                self.log.add(f"转写中：{src.name}", "info")
+                try:
+                    wav = Path(tmpd) / f"{src.stem}.wav"
+                    r = subprocess.run(
+                        [str(ff), "-y", "-v", "error", "-i", str(src),
+                         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                         str(wav)],
+                        capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=3600,
+                        creationflags=core.NO_WINDOW)
+                    if r.returncode != 0 or not wav.is_file():
+                        raise RuntimeError((r.stderr or "抽音轨失败").strip()[:200])
+
+                    # 必须切片：SenseVoice 这类短音频模型吃不下整段长音频，
+                    # 整段喂进去只会认出零星几个字。统一切 20 秒。
+                    pieces = _split_wav(wav, Path(tmpd) / "seg", 20.0)
+                    all_segs = []
+                    text_parts = []
+                    for idx, piece in enumerate(pieces):
+                        if self.tc_stop_ev.is_set():
+                            break
+                        tr.feed(str(piece))
+                        text, segs = tr.take(str(piece), timeout=3600)
+                        if not text:
+                            continue
+                        text_parts.append(text)
+                        offset = idx * 20.0
+                        for seg in segs:
+                            try:
+                                a, b, t = float(seg[0]), float(seg[1]), seg[2]
+                            except (IndexError, TypeError):
+                                continue
+                            all_segs.append([round(a + offset, 3),
+                                             round(b + offset, 3), t])
+                    text = "".join(text_parts).strip()
+
+                    base = Path(outdir) if outdir else src.parent
+                    base.mkdir(parents=True, exist_ok=True)
+                    wrote = []
+                    if fmt in ("txt", "both"):
+                        (base / f"{src.stem}.txt").write_text(
+                            (text or "") + "\n", encoding="utf-8")
+                        wrote.append(".txt")
+                    if fmt in ("srt", "both"):
+                        (base / f"{src.stem}.srt").write_text(
+                            _to_srt(all_segs), encoding="utf-8")
+                        wrote.append(".srt")
+                    self.tc_prog["ok"] += 1
+                    self.log.add(
+                        f"转写完成：{src.stem}"
+                        f"（{len(text or '')} 字，{len(all_segs)} 段 → {' '.join(wrote)}）",
+                        "ok")
+                    try:
+                        wav.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    self.tc_prog["fail"] += 1
+                    self.log.add(f"转写失败：{src.name} — {exc}", "err")
+                self.tc_prog["done"] += 1
+                self.tc_prog["pct"] = 100
+        finally:
+            if own:
+                try:
+                    tr.stop()
+                except Exception:
+                    pass
+            shutil.rmtree(tmpd, ignore_errors=True)
+            self.tc_prog["current"] = ""
+            self.tc_running = False
+            self.log.add(f"转写任务结束"
+                         f"（成功 {self.tc_prog['ok']}，失败 {self.tc_prog['fail']}）",
+                         "ok" if not self.tc_prog["fail"] else "warn")
 
     def tc_stop(self):
         if not self.tc_running:

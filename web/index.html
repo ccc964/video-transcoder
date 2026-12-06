@@ -37,11 +37,11 @@
     <div class="side-nav">
       <button class="nav-item" id="navTranscode">
         <svg width="15" height="15" viewBox="0 0 15 15" fill="none">
-          <path d="M1.8 3.4h5.2l1.3 1.7h4.9v6.1a1 1 0 0 1-1 1H1.8a1 1 0 0 1-1-1V3.4Z"
-                stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
-          <path d="M5.6 8.6h4M7.6 6.8v3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          <rect x="1.4" y="2.6" width="12.2" height="9.8" rx="2" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M4.6 6.2 6.6 8.4 10.4 5.8" stroke="currentColor" stroke-width="1.3"
+                stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
-        批量转码
+        视频处理
       </button>
     </div>
 
@@ -90,6 +90,8 @@
       <h3>设置</h3>
       <p>改完立即生效，下一场录制按新设置走</p>
     </div>
+
+    <div class="modal-scroll" id="setScroll">
 
     <div class="set-group">
       <div class="set-group-title">录制</div>
@@ -163,6 +165,21 @@
         <button class="btn btn-ghost" id="setInstall">一键下载</button>
       </div>
       <div class="set-hint">ffmpeg 用于录制与转码，缺失时上面按钮会自动下载一份</div>
+    </div>
+
+    </div><!-- /modal-scroll -->
+
+    <div class="scroll-nav" id="setScrollNav">
+      <button class="scroll-btn" id="setUp" title="向上翻">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path d="M2.5 7.5 6 4l3.5 3.5" stroke="currentColor" stroke-width="1.5"
+                stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="scroll-btn" id="setDown" title="向下翻">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+          <path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" stroke-width="1.5"
+                stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </div>
 
     <div class="modal-actions">

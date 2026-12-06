@@ -77,7 +77,15 @@ class WhisperEngine:
             wav, language="zh", vad_filter=True, beam_size=1,
             initial_prompt=(self.hotwords or None),
             condition_on_previous_text=False)
-        return "".join(s.text for s in segs).strip()
+        out = []
+        text = []
+        for s in segs:
+            t = (s.text or "").strip()
+            if not t:
+                continue
+            text.append(t)
+            out.append([round(float(s.start), 3), round(float(s.end), 3), t])
+        return "".join(text).strip(), out
 
 
 class Qwen3Engine:
@@ -95,10 +103,17 @@ class Qwen3Engine:
         self.hotwords = a.hotwords or ""
         self.device = self.m.device
 
-    def transcribe(self, wav):
-        r = self.m.transcribe(wav, language="zh", word_timestamps=False,
+    def transcribe(self, wav, want_ts=False):
+        r = self.m.transcribe(wav, language="zh", word_timestamps=want_ts,
                               hotwords=(self.hotwords or None))
-        return "".join(s.text for s in r.segments).strip()
+        text = "".join(s.text for s in r.segments).strip()
+        out = []
+        if want_ts:
+            for s in r.segments:
+                t = (getattr(s, "text", "") or "").strip()
+                if t:
+                    out.append([round(float(s.start), 3), round(float(s.end), 3), t])
+        return text, out
 
 
 class SenseVoiceEngine:
@@ -124,11 +139,15 @@ class SenseVoiceEngine:
                 raise RuntimeError(
                     f"需要 16k 单声道 wav，实际 {f.getframerate()}Hz/{f.getnchannels()}ch")
             raw = f.readframes(f.getnframes())
+            dur = f.getnframes() / 16000.0
         smp = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
         s = self.rec.create_stream()
         s.accept_waveform(16000, smp)
         self.rec.decode_stream(s)
-        return (s.result.text or "").strip()
+        text = (s.result.text or "").strip()
+        # 非自回归模型没有词级时间戳，整段算一个区间
+        segs = [[0.0, round(dur, 3), text]] if text else []
+        return text, segs
 
 
 ENGINES = {
@@ -171,10 +190,11 @@ def main():
             continue
         try:
             t = time.time()
-            text = eng.transcribe(line)
+            text, segs = eng.transcribe(line)
             if _is_hallucination(text):
                 text = ""
-            _emit({"path": line, "text": text,
+                segs = []
+            _emit({"path": line, "text": text, "segments": segs,
                    "ms": int((time.time() - t) * 1000)})
         except Exception as exc:
             _emit({"path": line, "error": str(exc)})

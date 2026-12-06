@@ -351,7 +351,7 @@ async function poll() {
   } catch (e) { /* 窗口还没就绪 */ }
 }
 
-/* ---------------- 批量转码视图 ---------------- */
+/* ---------------- 视频处理视图（转码 + 转写） ---------------- */
 
 const MODES = [
   ['copy', '无损转封装', '只换容器，不重编码，最快'],
@@ -365,15 +365,65 @@ function renderTranscode(tc) {
   const prog = tc.prog || { pct: 0, done: 0, total: 0, current: '' };
   const opts = tc.opts || {};
   const running = !!tc.running;
-  const mode = opts.mode || 'copy';
-  const fmt = opts.format || 'mp4';
+  const mode = tc.mode || 'transcode';
 
-  const modeCards = MODES.map(([k, name, hint]) => `
-    <button class="mode-card${k === mode ? ' is-on' : ''}" data-mode="${k}"
-            ${running ? 'disabled' : ''}>
-      <span class="mode-name">${name}</span>
-      <span class="mode-hint">${hint}</span>
-    </button>`).join('');
+  const seg = `
+    <div class="seg-switch">
+      <button class="seg${mode === 'transcode' ? ' is-on' : ''}" data-m="transcode"
+              ${running ? 'disabled' : ''}>转码</button>
+      <button class="seg${mode === 'transcribe' ? ' is-on' : ''}" data-m="transcribe"
+              ${running ? 'disabled' : ''}>转写</button>
+    </div>`;
+
+  const settings = mode === 'transcode' ? `
+    <section class="panel">
+      <div class="panel-head"><h2>转码方式</h2></div>
+      <div class="mode-grid">${MODES.map(([k, name, hint]) => `
+        <button class="mode-card${k === opts.mode ? ' is-on' : ''}" data-mode="${k}"
+                ${running ? 'disabled' : ''}>
+          <span class="mode-name">${name}</span>
+          <span class="mode-hint">${hint}</span>
+        </button>`).join('')}</div>
+      <div class="tc-opts">
+        <label class="tc-opt">
+          <span>输出格式</span>
+          <select id="tcFmt" ${running ? 'disabled' : ''}>
+            ${['mp4', 'mkv', 'mov'].map((f) =>
+              `<option value="${f}"${f === opts.format ? ' selected' : ''}>${f}</option>`).join('')}
+          </select>
+        </label>
+        <label class="tc-opt tc-slider">
+          <span>画质 <b id="cqVal">${opts.cq || 23}</b>
+            <i>${(opts.cq || 23) <= 20 ? '高质量' : (opts.cq || 23) >= 28 ? '体积小' : '均衡'}</i></span>
+          <input type="range" id="tcCq" min="16" max="32" step="1"
+                 value="${opts.cq || 23}"
+                 ${running || opts.mode === 'copy' ? 'disabled' : ''}>
+          <i class="tc-ends"><em>16 更清晰</em><em>32 更省空间</em></i>
+        </label>
+      </div>
+    </section>` : `
+    <section class="panel">
+      <div class="panel-head"><h2>转写设置</h2></div>
+      <div class="tc-opts">
+        <label class="tc-opt">
+          <span>输出格式</span>
+          <select id="asrFmt" ${running ? 'disabled' : ''}>
+            ${[['both', '文稿 + 字幕'], ['txt', '仅文稿 .txt'], ['srt', '仅字幕 .srt']]
+              .map(([v, n]) => `<option value="${v}"${v === (opts.asr_format || 'both') ? ' selected' : ''}>${n}</option>`).join('')}
+          </select>
+        </label>
+        <div class="tc-opt tc-opt-wide">
+          <span>输出目录</span>
+          <div class="set-line">
+            <input class="modal-input" id="trOutdir" readonly
+                   value="${esc(opts.outdir || '')}" placeholder="留空 = 与源文件同目录">
+            <button class="btn btn-ghost" id="trPick" ${running ? 'disabled' : ''}>选择…</button>
+          </div>
+        </div>
+      </div>
+      <div class="tc-note">用设置里选定的识别引擎转写视频里的语音，
+        在源文件旁生成同名 <b>.txt</b> 文稿和 <b>.srt</b> 字幕。</div>
+    </section>`;
 
   const fileRows = files.length ? files.map((f, i) => `
     <div class="file-row">
@@ -391,40 +441,15 @@ function renderTranscode(tc) {
          <div class="tc-prog-bar"><span style="width:${prog.pct || 0}%"></span></div>
          <div class="tc-prog-text">
            ${running
-             ? `正在转：${esc(prog.current || '')} · ${prog.done}/${prog.total} · ${prog.pct || 0}%`
+             ? `正在处理：${esc(prog.current || '')} · ${prog.done}/${prog.total} · ${prog.pct || 0}%`
              : `上次完成 ${prog.done}/${prog.total}（成功 ${prog.ok || 0}，失败 ${prog.fail || 0}）`}
          </div>
        </div>`
     : '';
 
   box.innerHTML = `
-    <section class="panel">
-      <div class="panel-head"><h2>转码方式</h2></div>
-      <div class="mode-grid">${modeCards}</div>
-      <div class="tc-opts">
-        <label class="tc-opt">
-          <span>输出格式</span>
-          <select id="tcFmt" ${running ? 'disabled' : ''}>
-            ${['mp4', 'mkv', 'mov'].map((f) =>
-              `<option value="${f}"${f === fmt ? ' selected' : ''}>${f}</option>`).join('')}
-          </select>
-        </label>
-        <label class="tc-opt">
-          <span>画质 CQ</span>
-          <input id="tcCq" type="number" min="16" max="32" value="${opts.cq || 23}"
-                 ${running || mode === 'copy' ? 'disabled' : ''}>
-        </label>
-        <div class="tc-opt tc-opt-wide">
-          <span>输出目录</span>
-          <div class="set-line">
-            <input class="modal-input" id="tcOutdir" readonly
-                   value="${esc(opts.outdir || '')}" placeholder="留空 = 与源文件同目录">
-            <button class="btn btn-ghost" id="tcPick" ${running ? 'disabled' : ''}>选择…</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
+    ${seg}
+    ${settings}
     <section class="panel">
       <div class="panel-head">
         <h2>文件队列${files.length ? ` · ${files.length} 个` : ''}</h2>
@@ -436,28 +461,44 @@ function renderTranscode(tc) {
         <span></span>
       </div>`}
     </section>
-
     ${progLine}
-
     <div class="tc-actions">
       ${running
-        ? '<button class="btn btn-danger" id="tcStop">停止转码</button>'
-        : `<button class="btn btn-primary" id="tcStart" ${files.length ? '' : 'disabled'}>开始转码</button>`}
+        ? '<button class="btn btn-danger" id="tcStop">停止</button>'
+        : `<button class="btn btn-primary" id="tcStart" ${files.length ? '' : 'disabled'}>
+             ${mode === 'transcode' ? '开始转码' : '开始转写'}</button>`}
     </div>`;
 
   // ---- 绑定 ----
+  box.querySelectorAll('.seg').forEach((b) => {
+    b.onclick = async () => { await api('set_vp_mode', b.dataset.m); await poll(); };
+  });
   box.querySelectorAll('.mode-card').forEach((b) => {
-    b.onclick = async () => {
-      await api('tc_set', 'mode', b.dataset.mode);
-      if (b.dataset.mode === 'copy') await api('tc_set', 'cq', opts.cq || 23);
-    };
+    b.onclick = async () => { await api('tc_set', 'mode', b.dataset.mode); await poll(); };
   });
   const elFmt = $('tcFmt');
   if (elFmt) elFmt.onchange = () => api('tc_set', 'format', elFmt.value);
+  const elAsr = $('asrFmt');
+  if (elAsr) elAsr.onchange = () => api('tc_set', 'asr_format', elAsr.value);
   const elCq = $('tcCq');
-  if (elCq) elCq.onchange = () => api('tc_set', 'cq', parseInt(elCq.value, 10) || 23);
+  if (elCq) {
+    const upd = () => {
+      const v = parseInt(elCq.value, 10);
+      $('cqVal').textContent = v;
+      const tag = elCq.closest('.tc-slider').querySelector('span i');
+      if (tag) tag.textContent = v <= 20 ? '高质量' : v >= 28 ? '体积小' : '均衡';
+    };
+    elCq.oninput = upd;
+    elCq.onchange = () => api('tc_set', 'cq', parseInt(elCq.value, 10));
+    upd();
+  }
   const elPick = $('tcPick');
   if (elPick) elPick.onclick = async () => {
+    const r = await api('tc_pick_outdir');
+    if (r && r.ok) await poll();
+  };
+  const elTrPick = $('trPick');
+  if (elTrPick) elTrPick.onclick = async () => {
     const r = await api('tc_pick_outdir');
     if (r && r.ok) await poll();
   };
@@ -519,6 +560,7 @@ async function openSettings() {
   $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
   await loadEngines();
   $('setMask').classList.add('is-open');
+  setTimeout(syncScrollNav, 60);
 }
 
 async function loadEngines() {
@@ -602,6 +644,27 @@ function updateTrState() {
 }
 
 function closeSettings() { $('setMask').classList.remove('is-open'); }
+
+/* 设置窗口的滚动：内容区可滚，右侧上下按钮翻页 */
+function syncScrollNav() {
+  const el = $('setScroll');
+  if (!el) return;
+  const up = $('setUp');
+  const down = $('setDown');
+  const nav = $('setScrollNav');
+  if (!up || !down || !nav) return;
+  const canUp = el.scrollTop > 4;
+  const canDown = el.scrollTop < el.scrollHeight - el.clientHeight - 4;
+  up.disabled = !canUp;
+  down.disabled = !canDown;
+  nav.classList.toggle('is-on', canUp || canDown);
+}
+
+function scrollSettings(dir) {
+  const el = $('setScroll');
+  if (!el) return;
+  el.scrollBy({ top: dir * el.clientHeight * 0.82, behavior: 'smooth' });
+}
 
 async function applySettings() {
   const iv = parseInt($('setInterval').value, 10);
@@ -698,6 +761,10 @@ function bind() {
     $('setFfmpeg').value = env.ffmpeg || '未找到 ffmpeg';
   };
   $('setMask').onclick = (e) => { if (e.target === $('setMask')) closeSettings(); };
+  $('setScroll').addEventListener('scroll', syncScrollNav);
+  $('setUp').onclick = () => scrollSettings(-1);
+  $('setDown').onclick = () => scrollSettings(1);
+  window.addEventListener('resize', syncScrollNav);
   $('setEngine').onchange = async () => {
     await api('set_engine', $('setEngine').value);
     await loadEngines();
