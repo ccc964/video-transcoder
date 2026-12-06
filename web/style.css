@@ -1114,10 +1114,14 @@ html, body {
    侧栏导航 / 转码视图 / 推流地址
    ========================================================================== */
 
-.side-nav {
-  padding: 8px 10px 0;
-  border-top: 1px solid var(--line);
-  margin-top: 8px;
+.avatar-img {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--bg-sunken);
+  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .08);
 }
 
 .nav-item {
@@ -1166,6 +1170,53 @@ html, body {
   flex: 1;
   margin-top: 0;
   cursor: pointer;
+}
+
+/* ---------- 视频管理列表 ---------- */
+
+.lib-list {
+  display: grid;
+  gap: 4px;
+  padding: 4px 14px 12px;
+}
+
+.lib-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  transition: background .13s ease;
+}
+
+.lib-row:hover { background: rgba(0, 0, 0, .035); }
+
+.lib-main { flex: 1; min-width: 0; }
+
+.lib-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lib-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.lib-actions .row-btn {
+  padding: 4px 10px;
+  font-size: 11.5px;
 }
 
 /* ---------- 转码视图 ---------- */
@@ -1315,7 +1366,8 @@ html, body {
 
 /* ---------- 画质滑块 ---------- */
 
-.tc-slider { flex: 1 1 260px; }
+/* 滑块只做轻量指示，不占整个面板宽度 */
+.tc-slider { flex: 0 1 148px; min-width: 120px; }
 
 .tc-slider > span {
   display: flex;
@@ -1339,27 +1391,27 @@ html, body {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 18px;
-  margin: 0;
+  height: 12px;
+  margin: 1px 0 0;
   background: transparent;
   cursor: pointer;
 }
 
 .tc-slider input[type=range]::-webkit-slider-runnable-track {
-  height: 4px;
+  height: 3px;
   border-radius: 2px;
-  background: rgba(0, 0, 0, .12);
+  background: rgba(0, 0, 0, .13);
 }
 
 .tc-slider input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
-  margin-top: -6px;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, .3), 0 0 0 .5px rgba(0, 0, 0, .07);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), 0 0 0 .5px rgba(0, 0, 0, .08);
   transition: transform .12s ease;
 }
 

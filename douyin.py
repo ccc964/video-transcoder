@@ -213,6 +213,23 @@ def find_system_browser() -> Optional[str]:
 # 解析器
 # ---------------------------------------------------------------------------
 
+def _extract_avatar(html: str) -> str:
+    """从直播间页面里抓主播头像 URL。
+
+    直播间 HTML 里主播信息带 avatarUrl，图片在 douyinpic CDN 上，
+    不需要额外请求用户主页（那个页面是 JS 渲染的，抓不到数据）。
+    """
+    if not html:
+        return ""
+    m = re.search(
+        r'(https://p\d+\.douyinpic\.com/aweme/[^"\\ ]*?avatar[^"\\ ]+)',
+        html, re.DOTALL)
+    if not m:
+        return ""
+    u = m.group(1).replace("\\u002F", "/").replace("\\/", "/").rstrip("\\")
+    return u
+
+
 class DouyinLiveExtractor:
     """解析抖音直播间并提取推流地址。"""
 
@@ -628,6 +645,7 @@ class DouyinLiveExtractor:
             "user_count": self._decode_text(room_block.group("user_count")) if room_block else "",
             "anchor_id": owner_block.group("anchor_id") if owner_block else None,
             "sec_uid": owner_block.group("sec_uid") if owner_block else None,
+            "avatar": _extract_avatar(html),
             "nickname": self._decode_text(owner_block.group("nickname")) if owner_block else "",
         }
 

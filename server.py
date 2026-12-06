@@ -7,6 +7,7 @@
 - 每个主播一个独立的 watcher.Watcher 实例，互不影响。
 - 界面线程只做轻活，解析/录制全在后台线程，避免卡 UI。
 """
+import base64
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 import uuid
 from collections import deque
 from pathlib import Path
@@ -85,8 +87,21 @@ class Channel:
         self.sessions = 0
         self.watcher = None
         self.last_file = ""
+        self.avatar = ""            # 抖音头像本地文件名
         self.rec_start = 0.0
         self.error = ""
+
+    def avatar_uri(self):
+        if not self.avatar:
+            return ""
+        try:
+            p = core.app_dir() / "avatars" / self.avatar
+            if not p.is_file():
+                return ""
+            return "data:image/jpeg;base64," + base64.b64encode(
+                p.read_bytes()).decode("ascii")
+        except Exception:
+            return ""
 
     def snapshot(self, outdir):
         st = self.state
@@ -109,6 +124,7 @@ class Channel:
             "sessions": self.sessions,
             "file": self.last_file,
             "error": self.error,
+            "avatar": self.avatar_uri(),
             "today_count": len(today_files),
             "today_size": sum(f["size"] for f in today_files),
             "total_size": sum(f["size"] for f in files),
@@ -227,10 +243,13 @@ class Api:
                 continue
             cid = r.get("id") or uuid.uuid4().hex[:8]
             ch = Channel(cid, r.get("name") or "未命名", r.get("input") or "")
+            ch.avatar = r.get("avatar") or ""
             self.channels[cid] = ch
 
     def _save(self):
-        core.save_config(core.app_dir(), {
+        # 必须在旧配置上合并：直接传白名单会把 asr_engine / tc_* 等字段抹掉
+        cfg = core.load_config(core.app_dir())
+        cfg.update({
             "outdir": self.outdir,
             "rec_quality": self.quality,
             "watch_interval": self.interval,
@@ -239,9 +258,28 @@ class Api:
             "transcribe": self.transcribe_on,
             "whisper_python": self.cfg.get("whisper_python") or "",
             "whisper_model": self.cfg.get("whisper_model") or "",
-            CFG_KEY: [{"id": c.id, "name": c.name, "input": c.input}
-                      for c in self.channels.values()],
         })
+        cfg[CFG_KEY] = [
+            {"id": c.id, "name": c.name, "input": c.input, "avatar": c.avatar}
+            for c in self.channels.values()
+        ]
+        core.save_config(core.app_dir(), cfg)
+
+    def _fetch_avatar(self, cid, url):
+        """把抖音头像抓到本地缓存（链接会过期，不能前端直接引用）。"""
+        if not url:
+            return
+        try:
+            d = core.app_dir() / "avatars"
+            d.mkdir(parents=True, exist_ok=True)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            data = urllib.request.urlopen(req, timeout=15).read()
+            if data[:2] != b"\xff\xd8":
+                return
+            (d / f"{cid}.jpg").write_bytes(data)
+            self.channels[cid].avatar = f"{cid}.jpg"
+        except Exception:
+            pass  # 抓不到就用首字母圆形头像，不影响主流程
 
     # ---------------- 转写引擎 ----------------
 
@@ -278,6 +316,33 @@ class Api:
                 "error": self._tr_error,
                 "load_sec": getattr(self._tr, "load_sec", 0) if self._tr else 0,
                 "last_ms": getattr(self._tr, "last_ms", 0) if self._tr else 0}
+
+    def quick_process(self, path, mode="transcribe"):
+        """从「视频管理」一键处理：把该文件放进队列并立刻开始。"""
+        p = Path(str(path or ""))
+        if not p.is_file():
+            return {"ok": False, "error": "文件不存在"}
+        if self.tc_running:
+            return {"ok": False, "error": "有任务正在处理，等它结束"}
+        ff = core.find_ffmpeg(self.cfg.get("ffmpeg") or None)
+        if not ff:
+            return {"ok": False, "error": "未找到 ffmpeg"}
+        self.tc_files = [{"path": str(p), "name": p.name,
+                          "size": p.stat().st_size}]
+        self.vp_mode = "transcribe" if mode == "transcribe" else "transcode"
+        return self.tc_start()
+
+    def reveal_file(self, path):
+        """在资源管理器里定位并选中文件。"""
+        p = Path(str(path or ""))
+        if not p.exists():
+            return {"ok": False, "error": "文件不存在"}
+        try:
+            subprocess.Popen(["explorer", "/select,", str(p)],
+                             creationflags=core.NO_WINDOW)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def install_engine(self, engine="sensevoice"):
         """一键搭建：把识别引擎装到本机。"""
@@ -378,6 +443,7 @@ class Api:
         ch = Channel(cid, name, text)
         ch.title = room.get("title") or ""
         self.channels[cid] = ch
+        self._fetch_avatar(cid, room.get("avatar") or "")
         self._save()
         self.log.add(f"已添加主播：{name}", "ok")
         return {"ok": True, "id": cid, "name": name}

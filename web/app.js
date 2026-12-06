@@ -75,7 +75,9 @@ function renderSidebar(list) {
           : (c.error && c.state === 'error' ? '出错' : STATE_TEXT[c.state] || '')));
     return `
       <div class="channel${active}${rec}" data-id="${c.id}">
-        <div class="avatar" style="${avatarStyle(c.name)}">${esc(c.name.slice(0, 1))}</div>
+        ${c.avatar
+          ? `<img class="avatar-img" src="${c.avatar}" alt="">`
+          : `<div class="avatar" style="${avatarStyle(c.name)}">${esc(c.name.slice(0, 1))}</div>`}
         <div class="ch-meta">
           <div class="ch-name">${esc(c.name)}</div>
           <div class="ch-state"><i class="dot ${DOT_CLASS[c.state] || 'dot-off'}"></i>${esc(st)}</div>
@@ -123,9 +125,9 @@ function renderTopbar(ch, view) {
           <circle cx="10" cy="11" r="1.7" fill="currentColor" stroke="none"/>
         </svg>
       </button>`;
-  if (view === 'transcode') {
+  if (view === 'transcode' || view === 'library') {
     bar.innerHTML = `
-      <div class="topbar-left"><h1>批量转码</h1></div>
+      <div class="topbar-left"><h1>${view === 'library' ? '视频管理' : '视频处理'}</h1></div>
       <div class="topbar-right">${setBtn}</div>`;
     $('btnSet').onclick = openSettings;
     return;
@@ -336,6 +338,9 @@ function render(data) {
   if (S.view === 'transcode') {
     renderTopbar(null, 'transcode');
     renderTranscode(data.transcode || {});
+  } else if (S.view === 'library') {
+    renderTopbar(null, 'library');
+    renderLibrary(data.files || []);
   } else {
     renderTopbar(ch);
     renderMain(ch);
@@ -361,6 +366,12 @@ const MODES = [
 
 function renderTranscode(tc) {
   const box = $('scroll');
+  // 轮询每秒都会调 render()。若每次都重建 DOM，用户点开下拉菜单的瞬间
+  // 节点就被换了，菜单会立刻收起（看起来像"点击自动跳没"）。
+  // 内容没变时直接跳过重建。
+  const sig = JSON.stringify([tc.mode, tc.running, tc.files, tc.prog, tc.opts]);
+  if (box.dataset.vpSig === sig) return;
+  box.dataset.vpSig = sig;
   const files = tc.files || [];
   const prog = tc.prog || { pct: 0, done: 0, total: 0, current: '' };
   const opts = tc.opts || {};
@@ -517,6 +528,62 @@ function renderTranscode(tc) {
   };
   const elStop = $('tcStop');
   if (elStop) elStop.onclick = async () => { await api('tc_stop'); await poll(); };
+}
+
+/* ---------------- 视频管理 ---------------- */
+
+function renderLibrary(files) {
+  const box = $('scroll');
+  const sig = JSON.stringify(files);
+  if (box.dataset.libSig === sig) return;
+  box.dataset.libSig = sig;
+
+  if (!files.length) {
+    box.innerHTML = `<div class="welcome">
+      <div class="empty-block">还没有录制的视频</div>
+      <p>添加主播并开始守播后，录好的文件会出现在这里。</p>
+    </div>`;
+    return;
+  }
+
+  const groups = {};
+  (files || []).forEach((f) => {
+    const ch = f.channel || '未分类';
+    (groups[ch] = groups[ch] || []).push(f);
+  });
+
+  box.innerHTML = Object.entries(groups).map(([ch, arr]) => `
+    <section class="panel">
+      <div class="panel-head"><h2>${esc(ch)} · ${arr.length} 个</h2></div>
+      <div class="lib-list">
+        ${arr.map((f) => `
+          <div class="lib-row">
+            <div class="lib-main">
+              <div class="lib-name">${esc(f.name)}</div>
+              <div class="lib-sub">${fmtSize(f.size)} · ${new Date(f.mtime * 1000).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>
+            </div>
+            <div class="lib-actions">
+              <button class="row-btn lib-do" data-p="${esc(f.path)}" data-m="transcribe">一键转写</button>
+              <button class="row-btn lib-do" data-p="${esc(f.path)}" data-m="transcode">一键转码</button>
+              <button class="row-btn lib-open" data-p="${esc(f.path)}">定位</button>
+            </div>
+          </div>`).join('')}
+      </div>
+    </section>`).join('');
+
+  box.querySelectorAll('.lib-do').forEach((b) => {
+    b.onclick = async () => {
+      const r = await api('quick_process', b.dataset.p, b.dataset.m);
+      if (r && !r.ok) { alert(r.error || '操作失败'); return; }
+      S.view = 'transcode';
+      $('navTranscode').classList.add('is-on');
+      $('navLibrary').classList.remove('is-on');
+      await poll();
+    };
+  });
+  box.querySelectorAll('.lib-open').forEach((b) => {
+    b.onclick = () => api('reveal_file', b.dataset.p);
+  });
 }
 
 /* ---------------- 动作 ---------------- */
@@ -740,6 +807,13 @@ function bind() {
   $('navTranscode').onclick = () => {
     S.view = S.view === 'transcode' ? 'channel' : 'transcode';
     $('navTranscode').classList.toggle('is-on', S.view === 'transcode');
+    $('navLibrary').classList.remove('is-on');
+    render(S.data);
+  };
+  $('navLibrary').onclick = () => {
+    S.view = S.view === 'library' ? 'channel' : 'library';
+    $('navLibrary').classList.toggle('is-on', S.view === 'library');
+    $('navTranscode').classList.remove('is-on');
     render(S.data);
   };
   $('modalCancel').onclick = closeModal;
