@@ -91,7 +91,7 @@ class WhisperEngine:
         self.hotwords = a.hotwords or ""
         self.device = f"{a.device}/{a.compute}"
 
-    def transcribe(self, wav):
+    def transcribe(self, wav, want_ts=True):
         segs, _info = self.m.transcribe(
             wav, language="zh", vad_filter=True, beam_size=1,
             initial_prompt=(self.hotwords or None),
@@ -122,7 +122,11 @@ class Qwen3Engine:
         self.hotwords = a.hotwords or ""
         self.device = self.m.device
 
-    def transcribe(self, wav, want_ts=False):
+    def transcribe(self, wav, want_ts=True):
+        """want_ts 必须为真，否则拿不到时间戳 —— 字幕文件(.srt)就是空的。
+
+        qwen-asr 的兼容层只在 word_timestamps=True 时才跑对齐器、才建分段。
+        """
         r = self.m.transcribe(wav, language="zh", word_timestamps=want_ts,
                               hotwords=(self.hotwords or None))
         text = "".join(s.text for s in r.segments).strip()
@@ -150,7 +154,7 @@ class SenseVoiceEngine:
             use_itn=True, language="zh", debug=False)
         self.device = "cpu"
 
-    def transcribe(self, wav):
+    def transcribe(self, wav, want_ts=True):
         import wave
         import numpy as np
         with wave.open(wav, "rb") as f:
@@ -209,7 +213,7 @@ def main():
             continue
         try:
             t = time.time()
-            text, segs = eng.transcribe(line)
+            text, segs = eng.transcribe(line, want_ts=True)
             if _is_hallucination(text):
                 text = ""
                 segs = []
