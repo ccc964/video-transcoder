@@ -333,6 +333,7 @@ record_test.py → 直播录制测试
 | `selftest.py` / `test_douyin.py` | 引擎自检 / 抖音解析测试 |
 | `cdp.py` / `devtest.py` / `devtest_ctx.py` | **开发工具**：用 Chrome DevTools Protocol 驱动界面做 DOM 级断言（49 项 + 13 项） |
 | `devtest_encoding.py` / `devtest_speech.py` | **编码回归**：worker 管道的中文往返 + 真实语音转写（抓乱码） |
+| `repair_transcript.py` | **修复被写坏的文稿**：把乱码的 .txt / .srt 重新转一遍（复用 App 自己的切片与 SRT 代码，产出格式一致） |
 
 > 旧版的 `app.py`（tkinter 界面）和 `ui.py`（圆角控件库）已在 Web 版重构中移除，
 > 需要回溯可看 git 历史。
