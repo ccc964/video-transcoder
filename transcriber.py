@@ -268,12 +268,21 @@ class Transcriber:
         if self.hotwords:
             cmd += ["--hotwords", self.hotwords]
 
+        # 子进程的环境：钉死 UTF-8。
+        # 中文 Windows 上 Python 的 stdout 默认 GBK，主程序这边按 UTF-8 解码，
+        # 两边错配的结果就是满屏「�」。stdin 方向同理 —— 中文 wav 路径会被读错，
+        # worker 找不到文件就直接跳过，take() 永远等不到结果。
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+
         try:
             self.proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                errors="replace", bufsize=1, creationflags=core.NO_WINDOW)
+                errors="replace", bufsize=1, creationflags=core.NO_WINDOW,
+                env=env)
         except Exception as exc:
             self.error = f"启动转写进程失败：{exc}"
             return False

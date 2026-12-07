@@ -14,6 +14,22 @@ import sysconfig
 from pathlib import Path
 
 
+def _force_utf8_io():
+    """标准输入输出钉死成 UTF-8。
+
+    中文 Windows 上 stdout 默认 GBK，主程序按 UTF-8 解码，
+    两边错配就会把中文转写结果变成一串「�」。
+    """
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_force_utf8_io()
+
+
 def _inject_cuda_libs():
     """把 venv 里 nvidia/*/bin 加进 DLL 搜索路径。
 
@@ -58,7 +74,8 @@ def _is_hallucination(text):
 
 
 def _emit(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    # ensure_ascii=True：中文转成 \uXXXX，全 ASCII，输出编码再变也不会坏
+    sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
 

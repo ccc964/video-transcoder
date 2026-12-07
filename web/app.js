@@ -285,6 +285,10 @@ function transcriptHTML(data) {
   const st = data.tr_state || 'off';
   if (st === 'off') return '';
   const lines = data.transcript || [];
+  // 引擎标签跟实际用的走 —— 以前这里写死「Whisper large-v3 · 走显卡」，
+  // 可用户明明选的是 Qwen3，标签是错的
+  const eng = data.tr_engine || {};
+  const engTxt = [eng.label, eng.device].filter(Boolean).join(' · ');
   let body;
   if (st === 'loading') {
     body = `<div class="tr-hint">模型加载中…（首次约 10 秒）</div>`;
@@ -303,7 +307,7 @@ function transcriptHTML(data) {
     <section class="panel">
       <div class="panel-head">
         <h2>实时转写</h2>
-        <span class="panel-hint">${st === 'ready' ? 'Whisper large-v3 · 走显卡' : ''}</span>
+        <span class="panel-hint">${st === 'ready' ? esc(engTxt) : ''}</span>
       </div>
       <div class="transcript">${body}</div>
     </section>`;

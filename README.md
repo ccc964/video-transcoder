@@ -166,6 +166,12 @@ SenseVoice 全流程实测 **31 秒**完成（含 228 MB 模型下载）。
 
 转写是可选的：不开就不占显存，录制照常。
 
+> **关于乱码**：转写进程是**外部 Python** 跑起来的，中文 Windows 上它的 stdout 默认是
+> GBK，而主程序按 UTF-8 解码，两边一错配，界面上就是一串「�」，存盘的 .txt 也全废。
+> 现在 worker 启动时把标准输入输出**钉死成 UTF-8**，输出又改成纯 ASCII 的 JSON
+> （`\uXXXX` 转义），两边怎么变都不会错。中文路径也一并修好了 ——
+> 以前 wav 文件名带中文，worker 按 GBK 读会直接找不到文件，转写就永远出不来。
+
 ## 视频处理 与 视频管理（两件事，分开做）
 
 侧栏底部两个入口，**刻意做成两个独立视图**，互不跳转：
@@ -318,13 +324,15 @@ record_test.py → 直播录制测试
 | `watcher.py` | **守播循环**：等开播 → 录 → 巡检下播 → 收尾封装 → 继续等下一场 |
 | `server.py` | **界面后端**：pywebview 窗口 + 暴露给前端的 JS API（多主播、文件、视频库、设置） |
 | `transcriber.py` | **转写引擎调度**：探测 SenseVoice / Qwen3 / Whisper 哪个可用，驱动常驻 worker |
-| `tools/asr_worker.py` | 统一转写 worker（用**外部 Python** 跑，模型不打包进 exe） |
+| `tools/asr_worker.py` | 统一转写 worker（用**外部 Python** 跑，模型不打包进 exe）；标准输入输出钉死 UTF-8，避免中文乱码 |
+| `tools/whisper_worker.py` | 旧版 faster-whisper worker（同样钉死 UTF-8） |
 | `installer.py` | **一键搭建转写引擎**：建 venv → 装依赖 → 下模型 → 自检 |
 | `web/` | **前端**：`index.html` + `style.css` + `library.css` + `app.js`（纯原生，无框架） |
 | `cli.py` | 命令行入口 |
 | `main.py` | 统一入口：无参数开界面 / `--cli` / `--smoke` 自检 |
 | `selftest.py` / `test_douyin.py` | 引擎自检 / 抖音解析测试 |
-| `cdp.py` / `devtest.py` | **开发工具**：用 Chrome DevTools Protocol 驱动界面做 DOM 级断言（46 项） |
+| `cdp.py` / `devtest.py` / `devtest_ctx.py` | **开发工具**：用 Chrome DevTools Protocol 驱动界面做 DOM 级断言（49 项 + 13 项） |
+| `devtest_encoding.py` / `devtest_speech.py` | **编码回归**：worker 管道的中文往返 + 真实语音转写（抓乱码） |
 
 > 旧版的 `app.py`（tkinter 界面）和 `ui.py`（圆角控件库）已在 Web 版重构中移除，
 > 需要回溯可看 git 历史。
@@ -393,4 +401,9 @@ ffprobe -v error -show_format -show_streams 输入.mp4
     App 分享短链即可（这三种纯 HTTP 可解）。也可装个 Edge 后重试。
   - 提示「未能解析到直播间」→ 链接可能无效，或抖音改了页面结构，用 `--list` 看详细输出。
 - 打包后闪退：运行 `视频转码.exe --smoke D:\smoke.txt`，看报告里的 FAIL 项。
+- **实时转写出来是「�」乱码**：这是编码错配 —— 中文 Windows 上转写进程的输出是 GBK，
+  主程序按 UTF-8 解码。新版已修（worker 钉死 UTF-8 + 纯 ASCII JSON）。
+  旧版 exe 存下来的 .txt / .srt 也是乱码，**那些稿子要重新转一遍才能用**。
+- **侧栏底部的「视频处理 / 视频管理」看不见**：窗口太矮时那一块会被顶到视口外面。
+  新版已改成底部块固定、只有主播列表伸缩；把窗口拉高一点也能立刻看见。
 - 无损模式报错：个别容器/编码组合不能直接转封装，改用 H.264 模式或输出为 mkv。

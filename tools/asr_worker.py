@@ -20,6 +20,23 @@ import os
 import sys
 import time
 
+
+def _force_utf8_io():
+    """把标准输入输出钉死成 UTF-8。
+
+    中文 Windows 上 Python 的 stdout 默认用 GBK(cp936)，而主程序那边按 UTF-8
+    解码 —— 两边一错配，中文转写结果就变成一串「�」。
+    钉死编码 + 输出纯 ASCII 的 JSON，两头都不会再错。
+    """
+    for stream in (sys.stdin, sys.stdout):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
+_force_utf8_io()
+
 # Whisper 在无语音时爱编这几句；Qwen/SenseVoice 偶尔也抄过去
 HALLUCINATION_MARKERS = (
     "欢迎订阅我的频道", "请不吝点赞", "订阅转发打赏", "明镜与点点",
@@ -29,7 +46,9 @@ HALLUCINATION_MARKERS = (
 
 
 def _emit(obj):
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    # ensure_ascii=True：中文转成 \uXXXX，全是 ASCII 字符，
+    # 输出编码再怎么变都不会坏
+    sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
     sys.stdout.flush()
 
 

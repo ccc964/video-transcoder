@@ -98,7 +98,12 @@ html, body {
 }
 
 .channels {
-  flex: 1;
+  /* 频道列表是侧栏里唯一能伸缩的块：窗口矮了它先缩，
+     底部的「添加主播 / 视频处理 / 视频管理 / ffmpeg」永远留在视口里。
+     min-height: 0 是必须的 —— 默认的 auto 会被内容高度顶住，
+     矮窗口时底部整块会被推到视口外面看不见。 */
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
   padding: 0 10px;
 }
@@ -184,6 +189,7 @@ html, body {
 }
 
 .add-channel {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -208,6 +214,7 @@ html, body {
 }
 
 .side-foot {
+  flex: 0 0 auto;
   margin: 10px 14px 0;
   padding-top: 12px;
   border-top: 1px solid var(--line);
@@ -1125,6 +1132,7 @@ html, body {
    ========================================================================== */
 
 .side-nav {
+  flex: 0 0 auto;
   padding: 8px 10px 0;
   border-top: 1px solid var(--line);
   margin-top: 8px;

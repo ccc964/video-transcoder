@@ -257,6 +257,7 @@ class Api:
         self._tr_state = "off"       # off / loading / ready / failed
         self._tr_error = ""
         self._engine_id = ""         # 当前实际用的引擎
+        self._engine_label = ""      # 引擎的中文标签（面板上要显示）
         self.channels = {}
         self.installer = installer.Installer(
             on_log=lambda t: self.log.add(t, "info"))
@@ -323,6 +324,7 @@ class Api:
                                      on_log=lambda t: self.log.add(t, "muted"))
         self._tr = tr
         self._engine_id = spec["id"]
+        self._engine_label = spec.get("label") or spec["id"]
         if tr.start(timeout=180):
             self._tr_state = "ready"
             self.log.add(f"转写引擎就绪：{spec['label']}（{tr.device}，"
@@ -584,6 +586,11 @@ class Api:
             "logs": self.log.dump(),
             "disk": self.disk(),
             "tr_state": self._tr_state,
+            "tr_engine": {
+                "id": self._engine_id,
+                "label": self._engine_label,
+                "device": getattr(self._tr, "device", "") if self._tr else "",
+            },
             "transcript": ([{"t": s, "text": t} for s, t in self._tr.recent(14)]
                            if self._tr else []),
             "transcode": {
