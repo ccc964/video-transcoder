@@ -116,14 +116,16 @@ QWEN_DIRS = [r"D:\workbuddy\qwen-asr",
 
 
 def probe_engines():
-    """返回可用引擎列表，按推荐顺序排。
+    """返回可用引擎列表，按推荐顺序排（Qwen3 → SenseVoice → Whisper）。
 
     每项：{id, label, ok, reason, python, model, tokens, engine_dir,
            device, compute, threads, note}
     """
-    out = []
+    qwen = []
+    cpu = []
+    other = []
 
-    # ---- SenseVoice：最轻，纯 CPU ----
+    # ---- SenseVoice：最轻，纯 CPU（没显卡时的默认备胎）----
     py = model = tokens = None
     reason = ""
     for base in _sensevoice_dirs():
@@ -137,7 +139,7 @@ def probe_engines():
         reason = "还没搭建（点设置里的「一键搭建」）"
     elif not _has_pkg(py, "sherpa_onnx"):
         reason = "环境里没有 sherpa_onnx"
-    out.append({
+    cpu.append({
         "id": "sensevoice", "label": "SenseVoice（CPU · 最快）",
         "ok": py is not None and not reason,
         "reason": reason,
@@ -147,7 +149,7 @@ def probe_engines():
         "note": "239 MB · 纯 CPU 55× 实时" if py is not None and not reason else "",
     })
 
-    # ---- Qwen3-ASR：精度最高，要 GPU ----
+    # ---- Qwen3-ASR：精度最高，要 GPU（默认首选）----
     for d in QWEN_DIRS:
         base = Path(d)
         if not (base / "whisper_compat.py").is_file():
@@ -159,7 +161,7 @@ def probe_engines():
             if not (mdir / "config.json").is_file():
                 continue
         ok = py.is_file() and _has_pkg(py, "qwen_asr")
-        out.append({
+        qwen.append({
             "id": "qwen3", "label": "Qwen3-ASR-1.7B（GPU · 最准）",
             "ok": ok, "reason": "" if ok else "环境不完整",
             "python": str(py), "model": str(mdir), "tokens": "",
@@ -174,7 +176,7 @@ def probe_engines():
     if py:
         model = find_whisper_model()
         ok = str(model) != "large-v3" or True
-        out.append({
+        other.append({
             "id": "whisper", "label": "Whisper large-v3（GPU/CPU）",
             "ok": True, "reason": "",
             "python": py, "model": str(model), "tokens": "",
@@ -183,24 +185,39 @@ def probe_engines():
             "note": "3 GB · 通用，中文专名偏弱",
         })
     else:
-        out.append({
+        other.append({
             "id": "whisper", "label": "Whisper large-v3（GPU/CPU）",
             "ok": False, "reason": "没找到 faster-whisper 环境",
             "python": "", "model": "", "tokens": "", "engine_dir": "",
             "device": "", "compute": "", "threads": 0, "note": "",
         })
 
-    return out
+    return qwen + cpu + other
+
+
+# 默认优先级：Qwen3 走显卡、中文专名最准 → 没装就退到纯 CPU 的 SenseVoice
+# → 最后才是 Whisper（通用，但中文专名偏弱）。
+# 用户在设置里明确选过的引擎写在配置的 asr_engine 里，优先听用户的。
+ENGINE_PRIORITY = ("qwen3", "sensevoice", "whisper")
 
 
 def pick_engine(engines, prefer=""):
-    """按偏好挑一个可用引擎；偏好不可用就取第一个可用的。"""
+    """挑一个可用引擎。
+
+    prefer 是用户明确选的：能用就用它。
+    不能用（没装 / 环境不完整）就按 ENGINE_PRIORITY 往下退 ——
+    而不是随手拿列表第一个，否则「没装 Qwen 就该改用 CPU」这条就不成立。
+    """
     usable = [e for e in engines if e["ok"]]
     if not usable:
         return None
     if prefer:
         for e in usable:
             if e["id"] == prefer:
+                return e
+    for eid in ENGINE_PRIORITY:
+        for e in usable:
+            if e["id"] == eid:
                 return e
     return usable[0]
 

@@ -1030,10 +1030,10 @@ async function loadEngines() {
 
   // 每个引擎一行：状态点 + 说明；没装的给个「一键搭建」按钮
   $('engineList').innerHTML = rows.map((e) => `
-    <div class="engine-row${e.ok ? '' : ' is-off'}">
+    <div class="engine-row${e.ok ? '' : ' is-off'}${e.id === info.current ? ' is-on' : ''}">
       <i class="dot ${e.ok ? 'dot-ok' : 'dot-off'}"></i>
       <div class="engine-main">
-        <div class="engine-name">${esc(e.label)}</div>
+        <div class="engine-name">${esc(e.label)}${e.id === info.current ? '<span class="engine-badge">正在用</span>' : ''}</div>
         <div class="engine-note">${esc(e.ok ? (e.note || '可用') : (e.reason || '未安装'))}</div>
       </div>
       ${e.ok ? '' : `<button class="engine-install" data-e="${esc(e.id)}">一键搭建</button>`}
@@ -1086,13 +1086,21 @@ function updateTrState() {
   const st = S.data?.tr_state || 'off';
   const el = $('setEngineHint');
   if (!el) return;
-  const cur = (S.engines?.engines || []).find((e) => e.id === S.engines?.current);
+  const rows = S.engines?.engines || [];
+  const cur = rows.find((e) => e.id === S.engines?.current);
   const name = cur ? cur.label : '';
+  // 用户选过的引擎没装 → 自动降级了，把这件事说出来
+  const wantId = S.engines?.prefer || '';
+  const want = rows.find((e) => e.id === wantId);
+  // 偏好的引擎可能压根不在列表里（写错了、或者版本里没有），那就显示原始 id
+  const wantName = want ? want.label : wantId;
+  const fallback = (wantId && cur && wantId !== cur.id)
+    ? `（你选的「${wantName}」没装，已自动改用「${name}」）` : '';
   el.textContent = st === 'ready'
-    ? `引擎已就绪：${name}`
-    : st === 'loading' ? '模型加载中，首次约 10 秒…'
+    ? `引擎已就绪：${name}${fallback}`
+    : st === 'loading' ? `模型加载中，首次约 10 秒…${fallback}`
       : st === 'failed' ? '引擎不可用，详见执行日志'
-        : '转写稿会和视频同目录、同文件名（.txt）';
+        : '默认用 Qwen3（显卡 · 中文最准）；没装就自动改用 SenseVoice（纯 CPU）';
 }
 
 function closeSettings() { $('setMask').classList.remove('is-open'); }
